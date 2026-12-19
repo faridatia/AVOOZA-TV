@@ -921,7 +921,13 @@ class _LivePageState extends State<LivePage> {
         return;
       }
 
-      final r = await http.get(Uri.parse(m3u));
+      final r = await http.get(
+  Uri.parse(m3u),
+  headers: const {
+    'User-Agent': 'AVOOZA-TV/2.1',
+    'Accept': '*/*',
+  },
+).timeout(const Duration(seconds: 60));
       if (r.statusCode != 200) {
         throw Exception('HTTP ${r.statusCode}');
       }
