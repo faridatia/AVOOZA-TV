@@ -46,7 +46,7 @@ class _AvoozaAppState extends State<AvoozaApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'AVOOZA TV 2.0',
+      title: 'AVOOZA Player',
       theme: ThemeData(
         brightness: Brightness.dark,
         useMaterial3: true,
@@ -56,6 +56,10 @@ class _AvoozaAppState extends State<AvoozaApp> {
           brightness: Brightness.dark,
         ),
       ),
+      builder: (context, child) => Directionality(
+        textDirection: lang == 'ar' ? TextDirection.rtl : TextDirection.ltr,
+        child: child!,
+      ),
       home: HomeShell(lang: lang, onLangChanged: _setLang),
     );
   }
@@ -64,6 +68,12 @@ class _AvoozaAppState extends State<AvoozaApp> {
 String t(String lang, String key) {
   const data = {
     'en': {
+      'addSource': 'Add M3U or Xtream Codes in Settings.',
+      'needXtream': 'Xtream Codes account required.',
+      'noRadio': 'No radio categories available.',
+      'failed': 'Connection or playback failed.',
+      'connected': 'Connected successfully.',
+      'invalid': 'Invalid URL or account.',
       'home': 'Home',
       'live': 'Live TV',
       'movies': 'Movies',
@@ -87,13 +97,19 @@ String t(String lang, String key) {
       'cancel': 'Cancel',
       'removeM3u': 'Remove M3U',
       'removeXtream': 'Remove Xtream account',
-      'about': 'About AVOOZA TV',
+      'about': 'About AVOOZA Player',
       'noContent': 'No content available',
       'retry': 'Retry',
       'season': 'Season',
       'episodes': 'Episodes',
     },
     'ar': {
+      'addSource': 'أضف M3U أو Xtream Codes من الإعدادات.',
+      'needXtream': 'يلزم حساب Xtream Codes.',
+      'noRadio': 'لا توجد باقات راديو.',
+      'failed': 'تعذر الاتصال أو التشغيل.',
+      'connected': 'تم الاتصال بنجاح.',
+      'invalid': 'الرابط أو الحساب غير صالح.',
       'home': 'الرئيسية',
       'live': 'البث المباشر',
       'movies': 'الأفلام',
@@ -117,13 +133,19 @@ String t(String lang, String key) {
       'cancel': 'إلغاء',
       'removeM3u': 'حذف M3U',
       'removeXtream': 'حذف حساب Xtream',
-      'about': 'حول AVOOZA TV',
+      'about': 'حول AVOOZA Player',
       'noContent': 'لا يوجد محتوى',
       'retry': 'إعادة المحاولة',
       'season': 'الموسم',
       'episodes': 'الحلقات',
     },
     'fr': {
+      'addSource': 'Ajoutez M3U ou Xtream Codes dans les paramètres.',
+      'needXtream': 'Compte Xtream Codes requis.',
+      'noRadio': 'Aucune catégorie radio disponible.',
+      'failed': 'Échec de connexion ou de lecture.',
+      'connected': 'Connexion réussie.',
+      'invalid': 'URL ou compte invalide.',
       'home': 'Accueil',
       'live': 'TV en direct',
       'movies': 'Films',
@@ -147,13 +169,19 @@ String t(String lang, String key) {
       'cancel': 'Annuler',
       'removeM3u': 'Supprimer M3U',
       'removeXtream': 'Supprimer le compte Xtream',
-      'about': 'À propos de AVOOZA TV',
+      'about': 'À propos de AVOOZA Player',
       'noContent': 'Aucun contenu disponible',
       'retry': 'Réessayer',
       'season': 'Saison',
       'episodes': 'Épisodes',
     },
     'nl': {
+      'addSource': 'Voeg M3U of Xtream Codes toe in de instellingen.',
+      'needXtream': 'Xtream Codes-account vereist.',
+      'noRadio': 'Geen radiocategorieën beschikbaar.',
+      'failed': 'Verbinding of afspelen mislukt.',
+      'connected': 'Verbinding geslaagd.',
+      'invalid': 'Ongeldige URL of account.',
       'home': 'Home',
       'live': 'Live TV',
       'movies': 'Films',
@@ -177,11 +205,191 @@ String t(String lang, String key) {
       'cancel': 'Annuleren',
       'removeM3u': 'M3U verwijderen',
       'removeXtream': 'Xtream-account verwijderen',
-      'about': 'Over AVOOZA TV',
+      'about': 'Over AVOOZA Player',
       'noContent': 'Geen inhoud beschikbaar',
       'retry': 'Opnieuw proberen',
       'season': 'Seizoen',
       'episodes': 'Afleveringen',
+    },
+    'de': {
+      'addSource': 'M3U oder Xtream Codes in den Einstellungen hinzufügen.',
+      'needXtream': 'Xtream-Konto erforderlich.',
+      'noRadio': 'Keine Radiokategorien verfügbar.',
+      'failed': 'Verbindung oder Wiedergabe fehlgeschlagen.',
+      'connected': 'Erfolgreich verbunden.',
+      'invalid': 'Ungültige URL oder Konto.',
+      'home': 'Startseite',
+      'live': 'Live-TV',
+      'movies': 'Filme',
+      'series': 'Serien',
+      'radio': 'Radio',
+      'settings': 'Einstellungen',
+      'language': 'Sprache',
+      'watch': 'Jetzt ansehen',
+      'stories': 'Eine Welt voller Geschichten',
+      'storySub': 'Weltweite Unterhaltung in deiner Sprache.',
+      'search': 'Suchen...',
+      'channels': 'Sender',
+      'categories': 'Pakete und Kategorien',
+      'all': 'Alle',
+      'addM3u': 'M3U hinzufügen / ändern',
+      'xtream': 'Xtream Codes',
+      'server': 'Server-URL',
+      'username': 'Benutzername',
+      'password': 'Passwort',
+      'save': 'Speichern',
+      'cancel': 'Abbrechen',
+      'removeM3u': 'M3U entfernen',
+      'removeXtream': 'Xtream-Konto entfernen',
+      'about': 'Über AVOOZA Player',
+      'noContent': 'Keine Inhalte verfügbar',
+      'retry': 'Erneut versuchen',
+      'season': 'Staffel',
+      'episodes': 'Folgen',
+    },
+    'es': {
+      'addSource': 'Añade M3U o Xtream Codes en ajustes.',
+      'needXtream': 'Se requiere una cuenta Xtream.',
+      'noRadio': 'No hay categorías de radio.',
+      'failed': 'Error de conexión o reproducción.',
+      'connected': 'Conexión correcta.',
+      'invalid': 'URL o cuenta no válida.',
+      'home': 'Inicio',
+      'live': 'TV en directo',
+      'movies': 'Películas',
+      'series': 'Series',
+      'radio': 'Radio',
+      'settings': 'Ajustes',
+      'language': 'Idioma',
+      'watch': 'Ver ahora',
+      'stories': 'Un mundo de historias',
+      'storySub': 'Entretenimiento global en tu idioma.',
+      'search': 'Buscar...',
+      'channels': 'Canales',
+      'categories': 'Paquetes y categorías',
+      'all': 'Todo',
+      'addM3u': 'Añadir / cambiar M3U',
+      'xtream': 'Xtream Codes',
+      'server': 'URL del servidor',
+      'username': 'Usuario',
+      'password': 'Contraseña',
+      'save': 'Guardar',
+      'cancel': 'Cancelar',
+      'removeM3u': 'Eliminar M3U',
+      'removeXtream': 'Eliminar cuenta Xtream',
+      'about': 'Acerca de AVOOZA Player',
+      'noContent': 'Sin contenido disponible',
+      'retry': 'Reintentar',
+      'season': 'Temporada',
+      'episodes': 'Episodios',
+    },
+    'it': {
+      'addSource': 'Aggiungi M3U o Xtream Codes nelle impostazioni.',
+      'needXtream': 'Account Xtream richiesto.',
+      'noRadio': 'Nessuna categoria radio disponibile.',
+      'failed': 'Connessione o riproduzione non riuscita.',
+      'connected': 'Connessione riuscita.',
+      'invalid': 'URL o account non valido.',
+      'home': 'Home',
+      'live': 'TV in diretta',
+      'movies': 'Film',
+      'series': 'Serie',
+      'radio': 'Radio',
+      'settings': 'Impostazioni',
+      'language': 'Lingua',
+      'watch': 'Guarda ora',
+      'stories': 'Un mondo di storie',
+      'storySub': 'Intrattenimento globale nella tua lingua.',
+      'search': 'Cerca...',
+      'channels': 'Canali',
+      'categories': 'Pacchetti e categorie',
+      'all': 'Tutti',
+      'addM3u': 'Aggiungi / modifica M3U',
+      'xtream': 'Xtream Codes',
+      'server': 'URL del server',
+      'username': 'Nome utente',
+      'password': 'Password',
+      'save': 'Salva',
+      'cancel': 'Annulla',
+      'removeM3u': 'Rimuovi M3U',
+      'removeXtream': 'Rimuovi account Xtream',
+      'about': 'Informazioni su AVOOZA Player',
+      'noContent': 'Nessun contenuto disponibile',
+      'retry': 'Riprova',
+      'season': 'Stagione',
+      'episodes': 'Episodi',
+    },
+    'zh': {
+      'addSource': '请在设置中添加 M3U 或 Xtream Codes。',
+      'needXtream': '需要 Xtream 账户。',
+      'noRadio': '暂无广播分类。',
+      'failed': '连接或播放失败。',
+      'connected': '连接成功。',
+      'invalid': '网址或账户无效。',
+      'home': '首页',
+      'live': '直播电视',
+      'movies': '电影',
+      'series': '剧集',
+      'radio': '广播',
+      'settings': '设置',
+      'language': '语言',
+      'watch': '立即观看',
+      'stories': '故事的世界',
+      'storySub': '用你的语言享受全球娱乐。',
+      'search': '搜索...',
+      'channels': '频道',
+      'categories': '套餐和分类',
+      'all': '全部',
+      'addM3u': '添加或更改 M3U',
+      'xtream': 'Xtream Codes',
+      'server': '服务器地址',
+      'username': '用户名',
+      'password': '密码',
+      'save': '保存',
+      'cancel': '取消',
+      'removeM3u': '删除 M3U',
+      'removeXtream': '删除 Xtream 账户',
+      'about': '关于 AVOOZA Player',
+      'noContent': '暂无内容',
+      'retry': '重试',
+      'season': '季',
+      'episodes': '集',
+    },
+    'hi': {
+      'addSource': 'सेटिंग्स में M3U या Xtream Codes जोड़ें।',
+      'needXtream': 'Xtream खाता आवश्यक है।',
+      'noRadio': 'कोई रेडियो श्रेणी उपलब्ध नहीं है।',
+      'failed': 'कनेक्शन या प्लेबैक विफल।',
+      'connected': 'कनेक्शन सफल।',
+      'invalid': 'अमान्य URL या खाता।',
+      'home': 'होम',
+      'live': 'लाइव टीवी',
+      'movies': 'फ़िल्में',
+      'series': 'सीरीज़',
+      'radio': 'रेडियो',
+      'settings': 'सेटिंग्स',
+      'language': 'भाषा',
+      'watch': 'अभी देखें',
+      'stories': 'कहानियों की दुनिया',
+      'storySub': 'अपनी भाषा में वैश्विक मनोरंजन।',
+      'search': 'खोजें...',
+      'channels': 'चैनल',
+      'categories': 'पैकेज और श्रेणियाँ',
+      'all': 'सभी',
+      'addM3u': 'M3U जोड़ें / बदलें',
+      'xtream': 'Xtream Codes',
+      'server': 'सर्वर URL',
+      'username': 'उपयोगकर्ता नाम',
+      'password': 'पासवर्ड',
+      'save': 'सहेजें',
+      'cancel': 'रद्द करें',
+      'removeM3u': 'M3U हटाएँ',
+      'removeXtream': 'Xtream खाता हटाएँ',
+      'about': 'AVOOZA Player के बारे में',
+      'noContent': 'कोई सामग्री उपलब्ध नहीं',
+      'retry': 'फिर कोशिश करें',
+      'season': 'सीज़न',
+      'episodes': 'एपिसोड',
     },
   };
   return data[lang]?[key] ?? data['en']![key] ?? key;
@@ -224,7 +432,7 @@ class XtreamAccount {
     final params = {
       'username': username,
       'password': password,
-      'action': action,
+      if (action.isNotEmpty) 'action': action,
       ...extra,
     };
     final uri = Uri.parse('$cleanServer/player_api.php')
@@ -312,25 +520,9 @@ class XtreamService {
   }
 
   static Future<dynamic> getJson(String url) async {
-    http.Response r;
-    try {
-      r = await http.get(
-        Uri.parse(url),
-        headers: const {
-          'User-Agent': 'AVOOZA-TV/2.0',
-          'Accept': 'application/json',
-        },
-      );
-    } catch (_) {
-      if (!url.startsWith('https://')) rethrow;
-      r = await http.get(
-        Uri.parse(url.replaceFirst('https://', 'http://')),
-        headers: const {
-          'User-Agent': 'AVOOZA-TV/2.0',
-          'Accept': 'application/json',
-        },
-      );
-    }
+    final r = await http.get(Uri.parse(url), headers: const {
+      'User-Agent': 'AVOOZA-Player/2.1', 'Accept': 'application/json',
+    }).timeout(const Duration(seconds: 30));
 
     if (r.statusCode != 200) {
       throw Exception('HTTP ${r.statusCode}');
@@ -372,7 +564,7 @@ class XtreamService {
       final id = m['stream_id']?.toString() ?? '';
       return Channel(
         name: m['name']?.toString() ?? 'Channel',
-        url: '${a.cleanServer}/live/${a.username}/${a.password}/$id.ts',
+        url: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.ts',
         group: m['category_id']?.toString() ?? '',
         logo: m['stream_icon']?.toString() ?? '',
       );
@@ -479,7 +671,7 @@ class _HomeShellState extends State<HomeShell> {
             SizedBox(width: 10),
             Expanded(
               child: Text(
-                'AVOOZA TV 2.0',
+                'AVOOZA Player',
                 style: TextStyle(fontWeight: FontWeight.w800),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -541,6 +733,12 @@ class _HomeShellState extends State<HomeShell> {
       'ar': 'العربية',
       'fr': 'Français',
       'nl': 'Nederlands',
+      'de': 'Deutsch',
+      'es': 'Español',
+      'it': 'Italiano',
+      'zh': '简体中文',
+      'hi': 'हिन्दी',
+
     };
 
     showModalBottomSheet(
@@ -917,11 +1115,12 @@ class _LivePageState extends State<LivePage> {
       final m3u = p.getString('m3u_url') ?? '';
 
       if (m3u.isEmpty) {
+        if (!mounted) return;
         setState(() => loading = false);
         return;
       }
 
-      final r = await http.get(Uri.parse(m3u));
+      final r = await http.get(Uri.parse(m3u), headers: const {'User-Agent': 'AVOOZA-Player/2.1', 'Accept': '*/*'}).timeout(const Duration(seconds: 60));
       if (r.statusCode != 200) {
         throw Exception('HTTP ${r.statusCode}');
       }
@@ -979,7 +1178,7 @@ class _LivePageState extends State<LivePage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -1002,11 +1201,7 @@ class _LivePageState extends State<LivePage> {
 
     if (categories.isEmpty) {
       return _empty(
-        widget.lang == 'ar'
-            ? 'أضف M3U أو Xtream Codes من الإعدادات.'
-            : widget.lang == 'fr'
-                ? 'Ajoutez M3U ou Xtream Codes dans les paramètres.'
-                : 'Add M3U or Xtream Codes in Settings.',
+        t(widget.lang, 'addSource'),
       );
     }
 
@@ -1101,7 +1296,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -1139,7 +1334,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : error != null
-                      ? Center(child: Text(error!))
+                      ? Center(child: Text(t(widget.lang, 'failed')))
                       : ListView.separated(
                           padding: const EdgeInsets.all(14),
                           itemCount: visible.length,
@@ -1209,6 +1404,7 @@ class _MoviesPageState extends State<MoviesPage> {
     try {
       account = await XtreamService.loadAccount();
       if (account == null) {
+        if (!mounted) return;
         setState(() => loading = false);
         return;
       }
@@ -1227,7 +1423,7 @@ class _MoviesPageState extends State<MoviesPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -1279,11 +1475,7 @@ class _MoviesPageState extends State<MoviesPage> {
       child: Padding(
         padding: const EdgeInsets.all(30),
         child: Text(
-          widget.lang == 'ar'
-              ? 'الأفلام والبوسترات تحتاج Xtream Codes: Server + Username + Password.'
-              : widget.lang == 'fr'
-                  ? 'Les films et posters nécessitent Xtream Codes : Server + Username + Password.'
-                  : 'Movies and posters need Xtream Codes: Server + Username + Password.',
+          t(widget.lang, 'needXtream'),
           textAlign: TextAlign.center,
         ),
       ),
@@ -1343,7 +1535,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -1381,7 +1573,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : error != null
-                      ? Center(child: Text(error!))
+                      ? Center(child: Text(t(widget.lang, 'failed')))
                       : _grid(),
             ),
           ],
@@ -1421,11 +1613,12 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
               onTap: () {
                 final ext = m.extension.isEmpty ? 'mp4' : m.extension;
                 final url =
-                    '${widget.account.cleanServer}/movie/${widget.account.username}/${widget.account.password}/${m.id}.$ext';
+                    '${widget.account.cleanServer}/movie/${Uri.encodeComponent(widget.account.username)}/${Uri.encodeComponent(widget.account.password)}/${m.id}.$ext';
                 Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => VodPlayerPage(
+                      lang: widget.lang,
                       title: m.name,
                       url: url,
                     ),
@@ -1464,6 +1657,7 @@ class _SeriesPageState extends State<SeriesPage> {
     try {
       account = await XtreamService.loadAccount();
       if (account == null) {
+        if (!mounted) return;
         setState(() => loading = false);
         return;
       }
@@ -1482,7 +1676,7 @@ class _SeriesPageState extends State<SeriesPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -1506,11 +1700,7 @@ class _SeriesPageState extends State<SeriesPage> {
         child: Padding(
           padding: const EdgeInsets.all(30),
           child: Text(
-            widget.lang == 'ar'
-                ? 'المسلسلات والبوسترات تحتاج Xtream Codes.'
-                : widget.lang == 'fr'
-                    ? 'Les séries et posters nécessitent Xtream Codes.'
-                    : 'Series and posters need Xtream Codes.',
+            t(widget.lang, 'needXtream'),
             textAlign: TextAlign.center,
           ),
         ),
@@ -1592,7 +1782,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -1630,7 +1820,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : error != null
-                      ? Center(child: Text(error!))
+                      ? Center(child: Text(t(widget.lang, 'failed')))
                       : _grid(),
             ),
           ],
@@ -1801,7 +1991,7 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -1820,7 +2010,7 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
         child: loading
             ? const Center(child: CircularProgressIndicator())
             : error != null
-                ? Center(child: Text(error!))
+                ? Center(child: Text(t(widget.lang, 'failed')))
                 : _content(),
       ),
     );
@@ -1912,11 +2102,12 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
                     ? null
                     : () {
                         final url =
-                            '${widget.account.cleanServer}/series/${widget.account.username}/${widget.account.password}/$id.$ext';
+                            '${widget.account.cleanServer}/series/${Uri.encodeComponent(widget.account.username)}/${Uri.encodeComponent(widget.account.password)}/$id.$ext';
                         Navigator.push(
                           context,
                           MaterialPageRoute(
                             builder: (_) => VodPlayerPage(
+                      lang: widget.lang,
                               title: title,
                               url: url,
                             ),
@@ -1942,6 +2133,7 @@ class RadioPage extends StatefulWidget {
 
 class _RadioPageState extends State<RadioPage> {
   bool loading = true;
+  bool failed = false;
   XtreamAccount? account;
   List<CategoryItem> categories = [];
 
@@ -1952,6 +2144,9 @@ class _RadioPageState extends State<RadioPage> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    setState(() { loading = true; failed = false; });
+    try {
     account = await XtreamService.loadAccount();
     if (account != null) {
       final all = await XtreamService.categories(
@@ -1969,6 +2164,9 @@ class _RadioPageState extends State<RadioPage> {
 
     if (!mounted) return;
     setState(() => loading = false);
+    } catch (_) {
+      if (mounted) setState(() { loading = false; failed = true; });
+    }
   }
 
   @override
@@ -1977,16 +2175,13 @@ class _RadioPageState extends State<RadioPage> {
       return const Center(child: CircularProgressIndicator());
     }
 
+    if (failed) return Center(child: FilledButton(onPressed: _load, child: Text(t(widget.lang, 'retry'))));
     if (account == null || categories.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(30),
           child: Text(
-            widget.lang == 'ar'
-                ? 'سيظهر الراديو هنا إذا كان المزوّد يرسل باقات Radio أو Music ضمن Xtream.'
-                : widget.lang == 'fr'
-                    ? 'La radio apparaîtra ici si le fournisseur propose des catégories Radio ou Music.'
-                    : 'Radio will appear here when the provider exposes Radio or Music categories.',
+            t(widget.lang, 'noRadio'),
             textAlign: TextAlign.center,
           ),
         ),
@@ -2065,16 +2260,23 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _play() async {
-    await controller?.dispose();
+    timer?.cancel();
+    final old = controller;
+    controller = null;
+    if (!mounted) return;
     setState(() {
       loading = true;
       error = null;
+      showControls = true;
     });
+    await old?.dispose();
+    if (!mounted) return;
 
     try {
       final c = VideoPlayerController.networkUrl(Uri.parse(current.url));
       controller = c;
-      await c.initialize();
+      await c.initialize().timeout(const Duration(seconds: 30));
+      if (!mounted || controller != c) return;
       await c.play();
       if (!mounted) return;
       setState(() => loading = false);
@@ -2083,13 +2285,13 @@ class _PlayerPageState extends State<PlayerPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
 
   Future<void> _change(int i) async {
-    if (i < 0 || i >= widget.channels.length) return;
+    if (loading || i < 0 || i >= widget.channels.length) return;
     setState(() => index = i);
     await _play();
   }
@@ -2330,6 +2532,7 @@ class _PlayerPageState extends State<PlayerPage> {
 }
 
 class VodPlayerPage extends StatefulWidget {
+  final String lang;
   final String title;
   final String url;
 
@@ -2337,6 +2540,7 @@ class VodPlayerPage extends StatefulWidget {
     super.key,
     required this.title,
     required this.url,
+    required this.lang,
   });
 
   @override
@@ -2359,7 +2563,8 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
     try {
       final c = VideoPlayerController.networkUrl(Uri.parse(widget.url));
       controller = c;
-      await c.initialize();
+      await c.initialize().timeout(const Duration(seconds: 30));
+      if (!mounted || controller != c) return;
       await c.play();
       if (!mounted) return;
       setState(() => loading = false);
@@ -2367,7 +2572,7 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
       if (!mounted) return;
       setState(() {
         loading = false;
-        error = e.toString();
+        error = 'failed';
       });
     }
   }
@@ -2419,7 +2624,7 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : error != null
-              ? Center(child: Text(error!))
+              ? Center(child: Text(t(widget.lang, 'failed')))
               : GestureDetector(
                   onDoubleTap: _toggleFullscreen,
                   child: Stack(
@@ -2520,7 +2725,11 @@ class _SettingsPageState extends State<SettingsPage> {
           FilledButton(
             onPressed: () async {
               final value = c.text.trim();
-              if (value.isEmpty) return;
+              final uri = Uri.tryParse(value);
+              if (uri == null || !['http', 'https'].contains(uri.scheme) || uri.host.isEmpty) {
+                ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(t(lang, 'invalid'))));
+                return;
+              }
               final p = await SharedPreferences.getInstance();
               await p.setString('m3u_url', value);
               if (!mounted) return;
@@ -2593,7 +2802,7 @@ class _SettingsPageState extends State<SettingsPage> {
               if (s.isEmpty || u.isEmpty || pw.isEmpty) return;
 
               if (!s.startsWith('http://') && !s.startsWith('https://')) {
-                s = 'http://$s';
+                s = 'https://$s';
               }
               while (s.endsWith('/')) {
                 s = s.substring(0, s.length - 1);
@@ -2607,7 +2816,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
               try {
                 final data = await XtreamService.getJson(
-                  test.api('').replaceAll('&action=', ''),
+                  test.api(''),
                 );
 
                 bool ok = false;
@@ -2627,12 +2836,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 if (!mounted) return;
                 Navigator.pop(context);
                 ScaffoldMessenger.of(this.context).showSnackBar(
-                  const SnackBar(content: Text('Xtream connected ✓')),
+                  SnackBar(content: Text(t(lang, 'connected'))),
                 );
               } catch (e) {
                 if (!mounted) return;
                 ScaffoldMessenger.of(this.context).showSnackBar(
-                  SnackBar(content: Text('Connexion impossible: $e')),
+                  SnackBar(content: Text(t(lang, 'failed'))),
                 );
               }
             },
@@ -2662,6 +2871,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 DropdownMenuItem(value: 'ar', child: Text('العربية')),
                 DropdownMenuItem(value: 'fr', child: Text('Français')),
                 DropdownMenuItem(value: 'nl', child: Text('Nederlands')),
+                DropdownMenuItem(value: 'de', child: Text('Deutsch')),
+                DropdownMenuItem(value: 'es', child: Text('Español')),
+                DropdownMenuItem(value: 'it', child: Text('Italiano')),
+                DropdownMenuItem(value: 'zh', child: Text('简体中文')),
+                DropdownMenuItem(value: 'hi', child: Text('हिन्दी')),
+
               ],
               onChanged: (v) {
                 if (v == null) return;
