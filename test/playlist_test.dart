@@ -98,4 +98,17 @@ file:///etc/file
     expect(enriched.map((e)=>e.logo),['https://example.com/one.png','https://example.com/current.png','','']);
     expect(enriched.map((e)=>e.url),entries.map((e)=>e.url));
   });
+  test('multiple provider artwork candidates preserve order and valid alternates',(){
+    expect(artworkUrls(base,['undefined','null','/one.jpg',{'url':'/two.webp'},['/one.jpg','https%3A%2F%2Fcdn.example.com%2Fthree.png'],'/image.php?a=1&amp;b=2']),[
+      'https://example.com/one.jpg','https://example.com/two.webp','https://cdn.example.com/three.png','https://example.com/image.php?a=1&b=2']);
+  });
+  test('movie artwork map never matches a live stream or different origin',(){
+    final src=Uri.parse('http://example.com/get.php?username=u&password=p');
+    const entries=[
+      PlaylistEntry('Film','http://example.com/movie/u/p/42.mp4','Films','',MediaKind.movie),
+      PlaylistEntry('Channel','http://example.com/live/u/p/42.ts','France','',MediaKind.live),
+      PlaylistEntry('Other','https://example.com/movie/u/p/42.mp4','Films','',MediaKind.movie)];
+    final merged=mergeProviderArtwork(src,entries,MediaKind.movie,[{'stream_id':42,'cover_big':'/cover.jpg'}]);
+    expect(merged.map((e)=>e.logo),['http://example.com/cover.jpg','','']);
+  });
 }

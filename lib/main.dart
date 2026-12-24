@@ -505,6 +505,7 @@ class MovieItem {
   final int id;
   final String name;
   final String poster;
+  final List<String> artworkAlternatives;
   final String extension;
   final String categoryId;
   final double rating;
@@ -514,6 +515,7 @@ class MovieItem {
     required this.id,
     required this.name,
     required this.poster,
+    this.artworkAlternatives = const [],
     required this.extension,
     required this.categoryId,
     required this.rating,
@@ -521,10 +523,12 @@ class MovieItem {
   });
 
   factory MovieItem.fromJson(Map<String, dynamic> j, {Uri? base}) {
+    final images = artworkUrls(base ?? Uri(), [j['stream_icon'],j['cover_big'],j['cover'],j['poster'],j['movie_image'],j['thumbnail'],j['image'],j['images'],j['backdrop_path']]);
     return MovieItem(
       id: int.tryParse(j['stream_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Movie',
-      poster: artworkUrl(base ?? Uri(), [j['stream_icon'],j['cover_big'],j['cover'],j['poster'],j['movie_image'],j['backdrop_path']]),
+      poster: images.isEmpty ? '' : images.first,
+      artworkAlternatives: images.skip(1).toList(),
       extension: j['container_extension']?.toString() ?? 'mp4',
       categoryId: j['category_id']?.toString() ?? '',
       rating: double.tryParse(j['rating']?.toString() ?? '') ?? 0,
@@ -537,6 +541,7 @@ class SeriesItem {
   final int id;
   final String name;
   final String cover;
+  final List<String> artworkAlternatives;
   final String categoryId;
   final String plot;
   final String rating;
@@ -545,16 +550,19 @@ class SeriesItem {
     required this.id,
     required this.name,
     required this.cover,
+    this.artworkAlternatives = const [],
     required this.categoryId,
     required this.plot,
     required this.rating,
   });
 
   factory SeriesItem.fromJson(Map<String, dynamic> j, {Uri? base}) {
+    final images = artworkUrls(base ?? Uri(), [j['cover'],j['cover_big'],j['stream_icon'],j['poster'],j['movie_image'],j['thumbnail'],j['image'],j['images'],j['backdrop_path']]);
     return SeriesItem(
       id: int.tryParse(j['series_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Series',
-      cover: artworkUrl(base ?? Uri(), [j['cover'],j['cover_big'],j['stream_icon'],j['poster'],j['backdrop_path']]),
+      cover: images.isEmpty ? '' : images.first,
+      artworkAlternatives: images.skip(1).toList(),
       categoryId: j['category_id']?.toString() ?? '',
       plot: j['plot']?.toString() ?? '',
       rating: j['rating']?.toString() ?? '',
@@ -565,17 +573,26 @@ class SeriesItem {
 class XtreamService {
   /// Resolve details artwork from the authorized provider response. No title
   /// matching, guesses, or calls to public metadata services.
+  static List<String> detailArtworks(Uri base, dynamic payload) {
+    if (payload is! Map) return [];
+    final maps = [payload['info'],payload['movie_data'],payload['series_data'],
+      payload['movie'],payload['metadata'],payload['data'],payload].whereType<Map>();
+    final values = <Object?>[];
+    for(final map in maps) {
+      for(final key in const ['movie_image','cover_big','cover','poster','stream_icon',
+        'poster_path','thumbnail','image','images','backdrop_path']) {
+        values.add(map[key]);
+      }
+    }
+    return artworkUrls(base,values);
+  }
   static String detailArtwork(Uri base, dynamic payload) {
-    if (payload is! Map) return '';
-    final info = payload['info'] is Map ? payload['info'] as Map : const {};
-    final movie = payload['movie_data'] is Map ? payload['movie_data'] as Map : const {};
-    return artworkUrl(base, [info['movie_image'],info['cover_big'],info['cover'],
-      info['poster'],info['stream_icon'],movie['stream_icon'],movie['cover'],
-      payload['cover'],payload['poster'],info['backdrop_path']]);
+    final images = detailArtworks(base,payload);
+    return images.isEmpty ? '' : images.first;
   }
 
   /// Bound optional lookups to keep playback and browsing responsive.
-  static final _artworkCache = <(XtreamAccount,String,int),Future<String>>{};
+  static final _artworkCache = <(XtreamAccount,String,int),Future<List<String>>>{};
   static int _artworkActive = 0;
   static final _artworkWaiters = <Completer<void>>[];
   static final _providerLogoCache = <XtreamAccount,Future<Map<String,String>>>{};
@@ -585,7 +602,10 @@ class XtreamService {
   static Future<Map<String,String>> providerLogos(XtreamAccount account) {
     if (_providerLogoCache.containsKey(account)) return _providerLogoCache[account]!;
     if (_providerLogoCache.length >= 4) _providerLogoCache.remove(_providerLogoCache.keys.first);
-    return _providerLogoCache[account] = _fetchProviderLogos(account);
+    final pending = _fetchProviderLogos(account);
+    _providerLogoCache[account] = pending;
+    pending.then((result) { if (result.isEmpty && identical(_providerLogoCache[account],pending)) _providerLogoCache.remove(account); });
+    return pending;
   }
   static Future<Map<String,String>> _fetchProviderLogos(XtreamAccount account) async {
     final client = http.Client();
@@ -593,7 +613,8 @@ class XtreamService {
       final source = Uri.parse(account.cleanServer + '/get.php').replace(queryParameters:{
         'username':account.username,'password':account.password,'type':'m3u_plus','output':'ts'});
       final request=http.Request('GET',source)..followRedirects=false
-        ..headers['Accept']='*/*';
+        ..headers['Accept']='*/*'
+        ..headers['User-Agent']='AVOOZA-Player/4.8';
       final response=await client.send(request).timeout(const Duration(seconds:8));
       if(response.statusCode!=200)return {};
       final bytes=<int>[];
@@ -604,9 +625,9 @@ class XtreamService {
       final entries=parsePlaylist(utf8.decode(bytes,allowMalformed:true),source);
       final logos=<String,String>{};
       for(final entry in entries) {
-        if(entry.kind != MediaKind.live || entry.logo.isEmpty)continue;
+        if(![MediaKind.live,MediaKind.movie].contains(entry.kind) || entry.logo.isEmpty)continue;
         final id=providerStreamId(source,entry);
-        if(id!=null)logos[id]=entry.logo;
+        if(id!=null)logos['${entry.kind.name}:$id']=entry.logo;
       }
       return logos;
     } catch (_) {return {};}
@@ -622,24 +643,33 @@ class XtreamService {
     return channels.map((channel){
       if(channel.logo.isNotEmpty)return channel;
       final id=providerStreamId(source,PlaylistEntry(channel.name,channel.url,channel.group,'',MediaKind.live));
-      final logo=logos[id];
+      final logo=logos['live:$id'];
       return logo==null?channel:Channel(name:channel.name,url:channel.url,group:channel.group,
         logo:logo,kind:channel.kind,alternateUrl:channel.alternateUrl);
     }).toList();
   }
 
+  static Future<List<String>> playlistMovieArtworks(XtreamAccount account,int id) async {
+    final images=await providerLogos(account).timeout(const Duration(seconds:12),onTimeout:()=> <String,String>{});
+    final image=images['movie:$id'];
+    return image==null ? [] : [image];
+  }
+
   static void clearArtworkCache() { _artworkCache.clear(); _providerLogoCache.clear(); }
 
-  static Future<String> detailsPoster(XtreamAccount account, int id, {bool series = false}) {
+  static Future<List<String>> detailsPosters(XtreamAccount account, int id, {bool series = false}) {
     final action = series ? 'get_series_info' : 'get_vod_info';
     final key = (account,action,id);
     if (_artworkCache.containsKey(key)) return _artworkCache[key]!;
-    if (_artworkWaiters.length >= 24) return Future.value('');
+    if (_artworkWaiters.length >= 24) return Future.value(<String>[]);
     if (_artworkCache.length >= 200) _artworkCache.remove(_artworkCache.keys.first);
-    return _artworkCache[key] = _loadArtwork(account,id,action,series);
+    final pending = _loadArtwork(account,id,action,series);
+    _artworkCache[key] = pending;
+    pending.then((result) { if (result.isEmpty && identical(_artworkCache[key],pending)) _artworkCache.remove(key); });
+    return pending;
   }
 
-  static Future<String> _loadArtwork(XtreamAccount account, int id, String action, bool series) async {
+  static Future<List<String>> _loadArtwork(XtreamAccount account, int id, String action, bool series) async {
     if (_artworkActive >= 3) {
       final ready = Completer<void>();
       _artworkWaiters.add(ready);
@@ -652,17 +682,18 @@ class XtreamService {
     try {
       final uri = Uri.parse(account.api(action,{(series ? 'series_id' : 'vod_id'): '$id'}));
       final request = http.Request('GET',uri)..followRedirects = false
-        ..headers['Accept'] = 'application/json';
+        ..headers['Accept'] = 'application/json'
+        ..headers['User-Agent'] = 'AVOOZA-Player/4.8';
       final response = await client.send(request).timeout(const Duration(seconds: 8));
-      if (response.statusCode != 200) return '';
+      if (response.statusCode != 200) return [];
       final bytes = <int>[];
       await for (final chunk in response.stream.timeout(const Duration(seconds: 8))) {
         bytes.addAll(chunk);
-        if (bytes.length > 2000000) return '';
+        if (bytes.length > 2000000) return [];
       }
-      return detailArtwork(Uri.parse(account.cleanServer + '/'),jsonDecode(utf8.decode(bytes,allowMalformed:true)));
+      return detailArtworks(Uri.parse(account.cleanServer + '/'),jsonDecode(utf8.decode(bytes,allowMalformed:true)));
     } catch (_) {
-      return '';
+      return [];
     } finally {
       client.close();
       if (_artworkWaiters.isEmpty) {
@@ -785,8 +816,9 @@ class XtreamService {
 class HomeMovie {
   final String title, poster, url, rating;
   final int added;
-  final Future<String> Function()? loadPoster;
-  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0, this.loadPoster});
+  final List<String> artworkAlternatives;
+  final Future<List<String>> Function()? loadPoster, loadBackup;
+  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0, this.artworkAlternatives = const [], this.loadPoster, this.loadBackup});
 }
 
 class HomeCatalogue {
@@ -809,7 +841,9 @@ class HomeCatalogue {
         final url = '${account.cleanServer}/movie/${Uri.encodeComponent(account.username)}/${Uri.encodeComponent(account.password)}/${movie.id}.$ext';
         return HomeMovie(movie.name, movie.poster, url,
           rating: movie.rating > 0 ? movie.rating.toString() : '', added: movie.added,
-          loadPoster: () => XtreamService.detailsPoster(account,movie.id));
+          artworkAlternatives: movie.artworkAlternatives,
+           loadPoster: () => XtreamService.detailsPosters(account,movie.id),
+           loadBackup: () => XtreamService.playlistMovieArtworks(account,movie.id));
       }).toList());
     }
     final source = await SourceStore.get('m3u_url');
@@ -1156,7 +1190,7 @@ class HomePage extends StatelessWidget {
                 itemBuilder: (_, i) {
                   final movie = library.movies[i];
                   return SizedBox(width: 126, child: PosterCard(title: movie.title,
-                    key: ValueKey((movie.title,movie.added)), image: movie.poster, rating: movie.rating, loadImage: movie.loadPoster,
+                    key: ValueKey((movie.title,movie.added)), image: movie.poster, rating: movie.rating, alternatives: movie.artworkAlternatives, loadCandidates: movie.loadPoster, loadBackup: movie.loadBackup,
                     icon: Icons.movie_rounded, onTap: () => play(context, movie)));
                 })),
             ],
@@ -1199,7 +1233,7 @@ class HomePage extends StatelessWidget {
         if (featured != null)
           PositionedDirectional(end: 0, top: 0, bottom: 0, width: 180,
             child: ProviderArtworkImage(key: ValueKey((featured.title,featured.added)), image: featured.poster,
-              loadImage: featured.loadPoster, fallback: const SizedBox.shrink())),
+              alternatives: featured.artworkAlternatives, loadCandidates: featured.loadPoster, loadBackup: featured.loadBackup, fallback: const SizedBox.shrink())),
         if (featured != null)
           Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
             begin: AlignmentDirectional.centerStart, end: AlignmentDirectional.centerEnd,
@@ -2017,7 +2051,9 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
             return PosterCard(
               key: ValueKey(m.id), title: m.name,
               image: m.poster,
-              loadImage: () => XtreamService.detailsPoster(widget.account,m.id),
+              alternatives: m.artworkAlternatives,
+              loadCandidates: () => XtreamService.detailsPosters(widget.account,m.id),
+              loadBackup: () => XtreamService.playlistMovieArtworks(widget.account,m.id),
               rating: m.rating > 0 ? m.rating.toString() : '',
               icon: Icons.movie_rounded,
               onTap: () {
@@ -2262,7 +2298,8 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
             return PosterCard(
               key: ValueKey(s.id), title: s.name,
               image: s.cover,
-              loadImage: () => XtreamService.detailsPoster(widget.account,s.id,series: true),
+              alternatives: s.artworkAlternatives,
+              loadCandidates: () => XtreamService.detailsPosters(widget.account,s.id,series: true),
               rating: s.rating,
               icon: Icons.video_library_rounded,
               onTap: () {
@@ -2307,33 +2344,49 @@ class PosterPlaceholder extends StatelessWidget {
 /// provider details endpoint and keep a useful placeholder while loading.
 class ProviderArtworkImage extends StatefulWidget {
   final String image;
+  final List<String> alternatives;
   final Future<String> Function()? loadImage;
+  final Future<List<String>> Function()? loadCandidates, loadBackup;
   final Widget fallback;
-  const ProviderArtworkImage({super.key, required this.image, required this.fallback, this.loadImage});
+  const ProviderArtworkImage({super.key, required this.image, required this.fallback,
+    this.alternatives = const [], this.loadImage, this.loadCandidates, this.loadBackup});
   @override State<ProviderArtworkImage> createState() => _ProviderArtworkImageState();
 }
 class _ProviderArtworkImageState extends State<ProviderArtworkImage> {
-  Future<String>? pending;
+  Future<List<String>>? pending, backup;
   @override void didUpdateWidget(covariant ProviderArtworkImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.image != widget.image) pending = null;
+    if (oldWidget.image != widget.image || !listEquals(oldWidget.alternatives, widget.alternatives)) {
+      pending = null; backup = null;
+    }
   }
-  Widget _details() {
-    if (widget.loadImage == null) return widget.fallback;
-    pending ??= widget.loadImage!();
-    return FutureBuilder<String>(future:pending,builder:(context,snapshot) {
-      final image = snapshot.data ?? '';
-      if (webUri(image) == null || image == widget.image) return widget.fallback;
-      return Image.network(image,fit:BoxFit.cover,
-        headers:const {'User-Agent':'AVOOZA-Player/4.4','Accept':'image/*'},
-        errorBuilder:(_,__,___)=>widget.fallback);
+  List<String> _valid(Iterable<String> images, Set<String> seen) =>
+    images.where((image)=>webUri(image) != null && !seen.contains(image)).toSet().take(12).toList();
+  Widget _tryImages(List<String> images, int index, Widget Function() otherwise) {
+    if(index >= images.length) return otherwise();
+    return Image.network(images[index],fit:BoxFit.cover,
+      headers:const {'User-Agent':'AVOOZA-Player/4.8','Accept':'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'},
+      errorBuilder:(_,__,___)=>_tryImages(images,index+1,otherwise));
+  }
+  Widget _backup(Set<String> seen) {
+    if(widget.loadBackup==null) return widget.fallback;
+    backup ??= widget.loadBackup!();
+    return FutureBuilder<List<String>>(future:backup,builder:(context,snapshot) =>
+      _tryImages(_valid(snapshot.data??[],seen),0,()=>widget.fallback));
+  }
+  Widget _details(Set<String> seen) {
+    if (widget.loadCandidates == null && widget.loadImage == null) return _backup(seen);
+    pending ??= widget.loadCandidates != null ? widget.loadCandidates!() :
+      widget.loadImage!().then((image)=>[image]);
+    return FutureBuilder<List<String>>(future:pending,builder:(context,snapshot) {
+      if(snapshot.connectionState != ConnectionState.done) return widget.fallback;
+      final images = _valid(snapshot.data??[],seen);
+      return _tryImages(images,0,()=>_backup({...seen,...images}));
     });
   }
   @override Widget build(BuildContext context) {
-    if (webUri(widget.image) == null) return _details();
-    return Image.network(widget.image,fit:BoxFit.cover,
-      headers:const {'User-Agent':'AVOOZA-Player/4.4','Accept':'image/*'},
-      errorBuilder:(_,__,___)=>_details());
+    final images = _valid([widget.image,...widget.alternatives],{});
+    return _tryImages(images,0,()=>_details(images.toSet()));
   }
 }
 
@@ -2344,6 +2397,8 @@ class PosterCard extends StatelessWidget {
   final IconData icon;
   final VoidCallback onTap;
   final Future<String> Function()? loadImage;
+  final List<String> alternatives;
+  final Future<List<String>> Function()? loadCandidates, loadBackup;
 
   const PosterCard({
     super.key,
@@ -2352,7 +2407,7 @@ class PosterCard extends StatelessWidget {
     required this.rating,
     required this.icon,
     required this.onTap,
-    this.loadImage,
+    this.loadImage, this.alternatives = const [], this.loadCandidates, this.loadBackup,
   });
 
   @override
@@ -2369,7 +2424,7 @@ class PosterCard extends StatelessWidget {
               child: Container(
                 width: double.infinity,
                 color: Colors.white.withOpacity(.06),
-                child: ProviderArtworkImage(image:image,loadImage:loadImage,
+                child: ProviderArtworkImage(image:image,alternatives:alternatives,loadImage:loadImage,loadCandidates:loadCandidates,loadBackup:loadBackup,
                   fallback:PosterPlaceholder(title:title, icon:icon)),
               ),
             ),
@@ -2489,14 +2544,10 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
               child: SizedBox(
                 width: 115,
                 height: 170,
-                child: widget.series.cover.isNotEmpty
-                    ? Image.network(
-                        widget.series.cover,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            const Icon(Icons.video_library_rounded),
-                      )
-                    : const Icon(Icons.video_library_rounded),
+                child: ProviderArtworkImage(image:widget.series.cover,
+                    alternatives:widget.series.artworkAlternatives,
+                    loadCandidates:()=>XtreamService.detailsPosters(widget.account,widget.series.id,series:true),
+                    fallback:const Icon(Icons.video_library_rounded)),
               ),
             ),
             const SizedBox(width: 14),
@@ -3178,6 +3229,86 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
   }
 }
 
+/// On-device diagnostic. Never exposes or shares URLs, tokens or passwords.
+class ArtworkDiagnosticsPage extends StatefulWidget {
+  final String lang;
+  const ArtworkDiagnosticsPage({super.key,required this.lang});
+  @override State<ArtworkDiagnosticsPage> createState()=>_ArtworkDiagnosticsPageState();
+}
+class _ArtworkDiagnosticsPageState extends State<ArtworkDiagnosticsPage> {
+  late Future<List<(String,String)>> result;
+  static const headers={'User-Agent':'AVOOZA-Player/4.8','Accept':'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'};
+  String t4(String en,String ar,String fr,String nl)=>setupText(widget.lang,en,ar,fr,nl);
+  @override void initState(){super.initState();result=check();}
+  Future<String> probe(String url) async {
+    final stream=NetworkImage(url,headers:headers).resolve(ImageConfiguration.empty);
+    final done=Completer<String>();
+    final listener=ImageStreamListener((image,_) {
+      if(!done.isCompleted)done.complete('OK');
+      image.dispose();
+    },onError:(Object error,StackTrace? stack) {
+      if(!done.isCompleted)done.complete(error is NetworkImageLoadException
+        ? 'HTTP ${error.statusCode}' : 'Network / image format');
+    });
+    stream.addListener(listener);
+    try{return await done.future.timeout(const Duration(seconds:8),onTimeout:()=> 'Timeout');}
+    finally{stream.removeListener(listener);}
+  }
+  Future<List<(String,String)>> check() async {
+    final library=await HomeCatalogue.load();
+    final rows=<(String,String)>[];
+    for(final item in library.movies.take(3)) {
+      final seen=<String>{};
+      final errors=<String>[];
+      String? success;
+      for(final stage in ['Catalogue','Details','M3U']) {
+        final List<String> urls;
+        if(stage=='Catalogue') {
+          urls=[item.poster,...item.artworkAlternatives];
+        } else {
+          final load=stage=='Details'? item.loadPoster:item.loadBackup;
+          if(load==null)continue;
+          try {urls=await load().timeout(const Duration(seconds:12));}
+          catch(_){continue;}
+        }
+        for(final url in urls.where((u)=>webUri(u)!=null).take(2)) {
+          if(!seen.add(url))continue;
+          String status;
+          try {status=await probe(url);}catch(_){status='Network / image format';}
+          if(status=='OK'){success='$stage: OK';break;}
+          errors.add('$stage: $status');
+        }
+        if(success!=null)break;
+      }
+      rows.add((item.title,success??(errors.isEmpty
+        ? t4('No artwork URL returned','لا يوجد رابط صورة من المصدر','Aucune URL d’image fournie','Geen afbeeldings-URL geleverd')
+        : errors.join(' · '))));
+    }
+    return rows;
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:Text(t4('Artwork diagnostics','فحص البوسترات','Diagnostic des affiches','Afbeeldingen testen')),
+      actions:[IconButton(onPressed:()=>setState(()=>result=check()),icon:const Icon(Icons.refresh),tooltip:t4('Retry','إعادة المحاولة','Réessayer','Opnieuw'))]),
+    body:NeonBackground(child:FutureBuilder<List<(String,String)>>(future:result,builder:(context,snapshot){
+      if(snapshot.connectionState!=ConnectionState.done)return Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const CircularProgressIndicator(),const SizedBox(height:16),Text(t4('Testing up to three films…','فحص ثلاثة أفلام…','Test de trois films…','Drie films testen…'))
+      ]));
+      if(snapshot.hasError)return Center(child:Text(t4('Source unavailable.','المصدر غير متاح.','Source indisponible.','Bron niet beschikbaar.')));
+      final rows=snapshot.data??[];
+      return ListView(padding:const EdgeInsets.all(16),children:[
+        Text(t4('No account details or URLs are shown.','لا تُعرض بيانات الحساب أو الروابط.',
+          'Aucun identifiant ni URL affichés.','Geen accountgegevens of URL’s getoond.'),style:const TextStyle(color:Colors.white70)),
+        const SizedBox(height:10),
+        if(rows.isEmpty)Text(t4('No films found.','لم يتم العثور على أفلام.','Aucun film trouvé.','Geen films gevonden.')),
+        for(final row in rows)Card(child:ListTile(
+          leading:Icon(row.$2.endsWith(': OK')?Icons.check_circle:Icons.image_not_supported,
+            color:row.$2.endsWith(': OK')?Colors.greenAccent:Colors.amber),
+          title:Text(row.$1),subtitle:Text(row.$2))),
+      ]);
+    })),
+  );
+}
+
 class SettingsPage extends StatefulWidget {
   final String lang;
   final ValueChanged<String> onLangChanged;
@@ -3439,6 +3570,13 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 10),
             ListTile(
               tileColor: Colors.white.withOpacity(.05),
+              leading: const Icon(Icons.image_search_rounded),
+              title: Text(setupText(lang,'Artwork diagnostics','فحص البوسترات','Diagnostic des affiches','Afbeeldingen testen')),
+              onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>ArtworkDiagnosticsPage(lang:lang))),
+            ),
+            const SizedBox(height:10),
+            ListTile(
+              tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.workspace_premium),
               title: const Text('AVOOZA PRO'),
               subtitle: Text(lang == 'ar' ? 'إدارة الاشتراك' : lang == 'fr' ? 'Gérer l’abonnement' : lang == 'nl' ? 'Abonnement beheren' : 'Manage subscription'),
@@ -3461,7 +3599,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 4.7 • PRO'),
+              subtitle: const Text('Version 4.8 • PRO'),
             ),
           ],
         ),

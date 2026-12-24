@@ -127,4 +127,24 @@ void main() {
     expect(find.text('No artwork'),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+  test('Xtream catalogue and detail metadata retain multiple candidates',(){
+    final base=Uri.parse('http://example.com/');
+    final movie=MovieItem.fromJson({'stream_id':1,'stream_icon':'/one.jpg','cover_big':'/two.jpg','images':[{'url':'/three.jpg'}]},base:base);
+    expect(movie.poster,'http://example.com/one.jpg');
+    expect(movie.artworkAlternatives,['http://example.com/two.jpg','http://example.com/three.jpg']);
+    expect(XtreamService.detailArtworks(base,{'info':{'cover':'/one.jpg'},'movie_data':{'image':'/two.jpg'}}),
+      ['http://example.com/one.jpg','http://example.com/two.jpg']);
+  });
+  testWidgets('when details have no images the final provider M3U fallback runs once',(tester)async{
+    int details=0,backup=0;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:ProviderArtworkImage(
+      image:'',fallback:const Text('No artwork'),loadCandidates:()async{details++;return [];},
+      loadBackup:()async{backup++;return [];},
+    ))));
+    await tester.pumpAndSettle();
+    expect(details,1);
+    expect(backup,1);
+    expect(find.text('No artwork'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
 }

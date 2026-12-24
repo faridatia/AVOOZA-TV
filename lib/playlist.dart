@@ -15,23 +15,42 @@ Uri? webUri(String input) {
       uri.host.isNotEmpty && uri.userInfo.isEmpty ? uri : null;
 }
 
-/// Resolve only artwork advertised by the user's source, including relative URLs.
-String artworkUrl(Uri base, Iterable<Object?> values) {
-  for (final value in values) {
+/// Resolve only artwork advertised by the user's source. Preserve alternate
+/// URLs so an unavailable first field does not hide a valid second one.
+List<String> artworkUrls(Uri base, Iterable<Object?> values) {
+  final candidates = <String>{};
+  void add(Object? value, int depth) {
+    if (depth > 4 || candidates.length >= 12) return;
     if (value is List) {
-      final candidate = artworkUrl(base, value);
-      if (candidate.isNotEmpty) return candidate;
-      continue;
+      for (final item in value.take(12)) { add(item,depth+1); }
+      return;
     }
-    if (value is! String) continue;
-    final raw = value.trim();
-    if (raw.isEmpty || ['null','none','n/a','0','-'].contains(raw.toLowerCase())) continue;
+    if (value is Map) {
+      for (final key in const ['url','src','image','image_url','poster','cover','path','file_path','original','large','medium']) {
+        add(value[key],depth+1);
+      }
+      return;
+    }
+    if (value is! String) return;
+    var raw = value.trim().replaceAll('&amp;', '&');
+    if (raw.isEmpty || ['null','none','n/a','0','-','undefined','false','no image'].contains(raw.toLowerCase())) return;
+    if (raw.startsWith('http%3A') || raw.startsWith('https%3A') ||
+        raw.startsWith('http%3a') || raw.startsWith('https%3a')) {
+      try { raw = Uri.decodeComponent(raw); } catch (_) { return; }
+    }
     final parsed = Uri.tryParse(raw);
-    if (parsed == null) continue;
+    if (parsed == null) return;
+    if (!parsed.hasScheme && !raw.startsWith('/') && !raw.contains('/') &&
+        !RegExp(r'\.(jpg|jpeg|png|webp|gif|avif|bmp)(\?|$)',caseSensitive:false).hasMatch(raw)) return;
     final resolved = webUri(base.resolveUri(parsed).toString());
-    if (resolved != null) return resolved.toString();
+    if (resolved != null) candidates.add(resolved.toString());
   }
-  return '';
+  for(final value in values) { add(value,0); }
+  return candidates.toList(growable:false);
+}
+String artworkUrl(Uri base, Iterable<Object?> values) {
+  final found = artworkUrls(base,values);
+  return found.isEmpty ? '' : found.first;
 }
 
 MediaKind mediaKind(Uri uri, String group, String name) {
@@ -125,7 +144,7 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
       group = _metadataValue(metadata, 'group-title');
       if (group.isEmpty) group = _metadataValue(metadata, 'tvg-group');
       if (group.isEmpty) group = _metadataValue(metadata, 'group');
-      logo = artworkUrl(base, ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon']
+      logo = artworkUrl(base, ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon','cover-big','movie-image','image','tvg-image','icon']
           .map((key)=>_metadataValue(metadata,key)));
       name = comma < 0 ? '' : line.substring(comma + 1).trim();
       if (name.isEmpty) name = _metadataValue(metadata, 'tvg-name');
@@ -194,7 +213,7 @@ List<PlaylistEntry> mergeProviderArtwork(Uri source, List<PlaylistEntry> entries
   for (final record in records.whereType<Map>()) {
     final id = record['stream_id']?.toString() ?? '';
     if (id.isEmpty) continue;
-    final art = artworkUrl(source, [record['stream_icon'],record['cover'],record['poster'],record['movie_image']]);
+    final art = artworkUrl(source, [record['stream_icon'],record['cover_big'],record['cover'],record['poster'],record['movie_image'],record['thumbnail'],record['image'],record['logo'],record['backdrop_path']]);
     if (art.isNotEmpty) images[id] = art;
   }
   return entries.map((entry) {
@@ -216,7 +235,8 @@ Future<List<PlaylistEntry>> enrichPlaylistArtwork(Uri source, List<PlaylistEntry
       try {
         final request = http.Request('GET', sameProviderArtworkApi(source,kind)!)
           ..followRedirects = false
-          ..headers['Accept'] = 'application/json';
+          ..headers['Accept'] = 'application/json'
+          ..headers['User-Agent'] = 'AVOOZA-Player/4.8';
         final response = await client.send(request).timeout(const Duration(seconds: 8));
         if (response.statusCode != 200) return <dynamic>[];
         final bytes = <int>[];
@@ -269,9 +289,13 @@ class PlaylistCache {
       }
       final preferred = preferredPlaylistUri(uri);
       if (preferred != uri) {
-        try { return await fetch(preferred); } catch (_) { /* Original URL fallback. */ }
+        try {
+          final entries = await fetch(preferred);
+          return await enrichPlaylistArtwork(preferred,entries);
+        } catch (_) { /* Original URL fallback. */ }
       }
-      return await fetch(uri);
+      final entries = await fetch(uri);
+      return await enrichPlaylistArtwork(uri,entries);
     } catch (_) {
       if (_source == source) clear();
       rethrow;
