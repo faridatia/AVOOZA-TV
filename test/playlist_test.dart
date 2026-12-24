@@ -74,4 +74,28 @@ file:///etc/file
   test('rejects lowercase HLS catalogue input', () {
     expect(parsePlaylist('#EXTM3U\n#ext-x-targetduration:6\n#EXTINF:6,\nsegment.ts', base), isEmpty);
   });
+
+  test('artwork aliases and invalid placeholder fallback', () {
+    final items = parsePlaylist("#EXTM3U\n#EXTINF:-1 tvg-logo=\"null\" poster=\"/cover.jpg\",Film\nhttps://example.com/movie/u/p/42.mp4",base);
+    expect(items.single.logo,'https://example.com/cover.jpg');
+    expect(artworkUrl(base,['https://','javascript:alert(1)','//cdn.example.com/image.png']), 'https://cdn.example.com/image.png');
+  });
+  test('compatible provider metadata is matched strictly by origin and ID', () {
+    final source=Uri.parse('https://example.com/get.php?username=u&password=p&type=m3u');
+    const entries=[
+      PlaylistEntry('One','https://example.com/live/u/p/42.ts','France','',MediaKind.live),
+      PlaylistEntry('Two','https://example.com/live/u/p/43.ts','France','https://example.com/current.png',MediaKind.live),
+      PlaylistEntry('External','https://other.example/live/u/p/42.ts','France','',MediaKind.live),
+      PlaylistEntry('Wrong user','https://example.com/live/x/p/42.ts','France','',MediaKind.live),
+    ];
+    expect(sameProviderArtworkApi(source,MediaKind.live)?.path,'/player_api.php');
+    expect(sameProviderArtworkApi(source,MediaKind.movie)?.origin,source.origin);
+    expect(sameProviderArtworkApi(source,MediaKind.series),isNull);
+    expect(sameProviderArtworkApi(Uri.parse('https://example.com/list.m3u'),MediaKind.live),isNull);
+    final enriched=mergeProviderArtwork(source,entries,MediaKind.live,[
+      {'stream_id':42,'stream_icon':'/one.png'}, {'stream_id':43,'stream_icon':'/two.png'}
+    ]);
+    expect(enriched.map((e)=>e.logo),['https://example.com/one.png','https://example.com/current.png','','']);
+    expect(enriched.map((e)=>e.url),entries.map((e)=>e.url));
+  });
 }

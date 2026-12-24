@@ -87,4 +87,21 @@ void main() {
     expect(find.text('Recently added films'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('country flags keep provider category names and avoid genre guesses', () {
+    expect(categoryFlag('Belgium'),'🇧🇪');
+    expect(categoryFlag('France'),'🇫🇷');
+    expect(categoryFlag('MA | HD'),'🇲🇦');
+    expect(categoryFlag('المغرب'),'🇲🇦');
+    expect(categoryFlag('Documentary'),isNull);
+  });
+  testWidgets('empty artwork shows readable designed cards', (tester) async {
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:Column(children:[
+      const ChannelLogo(channel:Channel(name:'FR | France 2 HD',url:'https://example.com/1',group:'France',logo:'')),
+      Expanded(child:PosterCard(title:'Example Film',image:'',rating:'',icon:Icons.movie,onTap:(){})),
+    ]))));
+    expect(find.text('F2'),findsOneWidget);
+    expect(find.byType(PosterPlaceholder),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
 }

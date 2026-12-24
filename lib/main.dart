@@ -512,11 +512,11 @@ class MovieItem {
     this.added = 0,
   });
 
-  factory MovieItem.fromJson(Map<String, dynamic> j) {
+  factory MovieItem.fromJson(Map<String, dynamic> j, {Uri? base}) {
     return MovieItem(
       id: int.tryParse(j['stream_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Movie',
-      poster: j['stream_icon']?.toString() ?? '',
+      poster: artworkUrl(base ?? Uri(), [j['stream_icon'],j['cover'],j['poster'],j['movie_image']]),
       extension: j['container_extension']?.toString() ?? 'mp4',
       categoryId: j['category_id']?.toString() ?? '',
       rating: double.tryParse(j['rating']?.toString() ?? '') ?? 0,
@@ -542,11 +542,11 @@ class SeriesItem {
     required this.rating,
   });
 
-  factory SeriesItem.fromJson(Map<String, dynamic> j) {
+  factory SeriesItem.fromJson(Map<String, dynamic> j, {Uri? base}) {
     return SeriesItem(
       id: int.tryParse(j['series_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Series',
-      cover: j['cover']?.toString() ?? '',
+      cover: artworkUrl(base ?? Uri(), [j['cover'],j['stream_icon'],j['poster']]),
       categoryId: j['category_id']?.toString() ?? '',
       plot: j['plot']?.toString() ?? '',
       rating: j['rating']?.toString() ?? '',
@@ -614,7 +614,7 @@ class XtreamService {
         name: m['name']?.toString() ?? 'Channel',
         url: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.ts',
         group: m['category_id']?.toString() ?? '',
-        logo: m['stream_icon']?.toString() ?? '',
+        logo: artworkUrl(Uri.parse(a.cleanServer + '/'), [m['stream_icon'],m['logo'],m['tvg_logo']]),
         alternateUrl: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.m3u8',
       );
     }).where((e) => e.url.isNotEmpty).toList();
@@ -632,7 +632,7 @@ class XtreamService {
     );
     if (data is! List) return [];
     return data
-        .whereType<Map>().map((e) => MovieItem.fromJson(Map<String, dynamic>.from(e)))
+        .whereType<Map>().map((e) => MovieItem.fromJson(Map<String, dynamic>.from(e), base: Uri.parse(a.cleanServer + '/')))
         .where((e) => e.id > 0).toList();
   }
 
@@ -648,7 +648,7 @@ class XtreamService {
     );
     if (data is! List) return [];
     return data
-        .whereType<Map>().map((e) => SeriesItem.fromJson(Map<String, dynamic>.from(e)))
+        .whereType<Map>().map((e) => SeriesItem.fromJson(Map<String, dynamic>.from(e), base: Uri.parse(a.cleanServer + '/')))
         .where((e) => e.id > 0).toList();
   }
 
@@ -841,8 +841,8 @@ class _HomeShellState extends State<HomeShell> {
             SizedBox(width: 10),
             Expanded(
               child: Text(
-                (kDebugMode && bool.fromEnvironment('AVOOZA_PREVIEW')) ? 'AVOOZA PLAYER • TEST' : 'AVOOZA PLAYER',
-                style: TextStyle(fontWeight: FontWeight.w800),
+                'AVOOZA PLAYER',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -1069,6 +1069,7 @@ class HomePage extends StatelessWidget {
 
   Widget _hero(BuildContext context, HomeMovie? featured) {
     return Container(
+      width: double.infinity,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(borderRadius: BorderRadius.circular(26),
         gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
@@ -1077,7 +1078,7 @@ class HomePage extends StatelessWidget {
       child: Stack(children: [
         if (featured != null && webUri(featured.poster) != null)
           PositionedDirectional(end: 0, top: 0, bottom: 0, width: 180,
-            child: Image.network(featured.poster, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
+            child: Image.network(featured.poster, fit: BoxFit.cover, headers: const {'User-Agent':'AVOOZA-Player/4.3','Accept':'image/*'}, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
         if (featured != null)
           Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
             begin: AlignmentDirectional.centerStart, end: AlignmentDirectional.centerEnd,
@@ -1115,6 +1116,36 @@ class HomePage extends StatelessWidget {
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
       ])),
   );
+}
+
+String? categoryFlag(String name) {
+  final n = name.trim().toLowerCase();
+  const countries = <String,String>{
+    'algeria':'DZ','algérie':'DZ','algerie':'DZ','الجزائر':'DZ','dz':'DZ',
+    'belgium':'BE','belgique':'BE','belgië':'BE','بلجيكا':'BE','be':'BE',
+    'morocco':'MA','maroc':'MA','المغرب':'MA','ma':'MA',
+    'france':'FR','فرنسا':'FR','fr':'FR','canada':'CA','كندا':'CA','ca':'CA',
+    'egypt':'EG','égypte':'EG','egypte':'EG','مصر':'EG','eg':'EG',
+    'germany':'DE','deutschland':'DE','allemagne':'DE','ألمانيا':'DE','de':'DE',
+    'italy':'IT','italie':'IT','italia':'IT','إيطاليا':'IT','it':'IT',
+    'spain':'ES','espagne':'ES','españa':'ES','إسبانيا':'ES','es':'ES',
+    'netherlands':'NL','nederland':'NL','pays-bas':'NL','هولندا':'NL','nl':'NL',
+    'tunisia':'TN','tunisie':'TN','تونس':'TN','tn':'TN',
+    'united kingdom':'GB','uk':'GB','gb':'GB','royaume-uni':'GB','المملكة المتحدة':'GB',
+    'united states':'US','usa':'US','us':'US','états-unis':'US','امريكا':'US',
+    'turkey':'TR','türkiye':'TR','turquie':'TR','تركيا':'TR','tr':'TR',
+    'portugal':'PT','البرتغال':'PT','pt':'PT','saudi arabia':'SA','السعودية':'SA','sa':'SA',
+    'uae':'AE','الإمارات':'AE','qatar':'QA','قطر':'QA','kuwait':'KW','الكويت':'KW',
+    'iraq':'IQ','العراق':'IQ','lebanon':'LB','لبنان':'LB','syria':'SY','سوريا':'SY',
+    'jordan':'JO','الأردن':'JO','palestine':'PS','فلسطين':'PS',
+    'switzerland':'CH','suisse':'CH','austria':'AT','autriche':'AT',
+    'poland':'PL','pologne':'PL','ukraine':'UA','أوكرانيا':'UA',
+    'india':'IN','inde':'IN','pakistan':'PK','china':'CN','japan':'JP',
+    'brazil':'BR','brésil':'BR','mexico':'MX','australia':'AU',
+    'sweden':'SE','norway':'NO','denmark':'DK','finland':'FI','greece':'GR',
+  };
+  final code = countries[n] ?? countries[n.split(RegExp(r'\s*[:|_•]\s*')).first.trim()];
+  return code == null ? null : String.fromCharCodes(code.codeUnits.map((c)=>c + 127397));
 }
 
 class CategoryGrid extends StatefulWidget {
@@ -1189,10 +1220,11 @@ class _CategoryGridState extends State<CategoryGrid> {
               maxCrossAxisExtent: 260,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
-              mainAxisExtent: 126,
+              mainAxisExtent: 108,
             ),
             itemBuilder: (_, i) {
               final c = categories[i];
+              final flag = categoryFlag(c.name);
               return InkWell(
                 onTap: () => widget.onTap(c),
                 borderRadius: BorderRadius.circular(20),
@@ -1202,8 +1234,8 @@ class _CategoryGridState extends State<CategoryGrid> {
                     borderRadius: BorderRadius.circular(20),
                     gradient: LinearGradient(
                       colors: [
-                        const Color(0xFF192455),
-                        const Color(0xFF38217A).withOpacity(.95),
+                        const Color(0xFF17223D),
+                        flag != null ? const Color(0xFF203450) : const Color(0xFF302050),
                       ],
                     ),
                     border: Border.all(
@@ -1213,7 +1245,8 @@ class _CategoryGridState extends State<CategoryGrid> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(_iconFor(c.name), size: 30),
+                      if (flag != null) Text(flag, style: const TextStyle(fontSize: 32, height: 1))
+                      else Icon(_iconFor(c.name), size: 30, color: const Color(0xFF75E3EB)),
                       const Spacer(),
                       Text(
                         c.name,
@@ -1262,6 +1295,7 @@ class ChannelLogo extends StatelessWidget {
               child: Image.network(
                 channel.logo,
                 fit: BoxFit.contain,
+                headers: const {'User-Agent':'AVOOZA-Player/4.3','Accept':'image/*'},
                 errorBuilder: (_, __, ___) => _fallback(),
               ),
             )
@@ -1270,10 +1304,13 @@ class ChannelLogo extends StatelessWidget {
   }
 
   Widget _fallback() {
-    return Icon(
-      channel.kind == MediaKind.movie ? Icons.movie_rounded : channel.kind == MediaKind.series ? Icons.video_library_rounded : channel.kind == MediaKind.radio ? Icons.radio_rounded : Icons.live_tv_rounded,
-      color: const Color(0xFFB4ABFF),
-    );
+    // A readable monogram, not a fabricated broadcaster logo.
+    final clean = channel.name.replaceFirst(RegExp(r'^\s*[A-Za-z]{2,3}\s*[:|_-]\s*'), '').trim();
+    final words = clean.split(RegExp(r'\s+')).where((w)=>w.isNotEmpty).take(2);
+    final letters = words.map((w)=>String.fromCharCodes(w.runes.take(1))).join().toUpperCase();
+    return Center(child: Text(letters.isEmpty ? 'TV' : letters,
+      style: TextStyle(color: const Color(0xFFD8C8FF), fontSize: size * .30,
+        fontWeight: FontWeight.w900), maxLines: 1));
   }
 }
 
@@ -1461,7 +1498,8 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
       setState(() {
         error = null;
         all = data;
-        visible = List.from(data);
+        final q = search.text.toLowerCase().trim();
+        visible = data.where((c) => c.name.toLowerCase().contains(q)).toList();
         loading = false;
       });
     } catch (e) {
@@ -1507,7 +1545,21 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
                   ? const Center(child: CircularProgressIndicator())
                   : error != null
                       ? Center(child: FilledButton(onPressed: _load, child: Text(t(widget.lang, 'retry'))))
-                      : ListView.separated(
+                      : all.isNotEmpty && all.every((c) => c.kind == MediaKind.movie || c.kind == MediaKind.series)
+                        ? GridView.builder(
+                            padding: const EdgeInsets.all(14),
+                            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                              maxCrossAxisExtent: 180, mainAxisExtent: 240,
+                              mainAxisSpacing: 12, crossAxisSpacing: 12),
+                            itemCount: visible.length,
+                            itemBuilder: (_, i) {
+                              final c = visible[i];
+                              return PosterCard(title: c.name, image: c.logo, rating: '',
+                                icon: c.kind == MediaKind.movie ? Icons.movie_rounded : Icons.video_library_rounded,
+                                onTap: () => Navigator.push(context, MaterialPageRoute(
+                                  builder: (_) => VodPlayerPage(lang: widget.lang, title: c.name, url: c.url))));
+                            })
+                        : ListView.separated(
                           padding: const EdgeInsets.all(14),
                           itemCount: visible.length,
                           separatorBuilder: (_, __) =>
@@ -1524,7 +1576,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
                               leading: ChannelLogo(channel: c, size: 52),
                               title: Text(
                                 c.name,
-                                maxLines: 1,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                               ),
                               trailing:
@@ -2089,6 +2141,24 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
   }
 }
 
+class PosterPlaceholder extends StatelessWidget {
+  final String title;
+  final IconData icon;
+  const PosterPlaceholder({super.key, required this.title, required this.icon});
+  @override Widget build(BuildContext context) => Container(
+    decoration: const BoxDecoration(gradient: LinearGradient(
+      begin: Alignment.topLeft, end: Alignment.bottomRight,
+      colors: [Color(0xFF43367B), Color(0xFF11182C), Color(0xFF132D42)])),
+    padding: const EdgeInsets.all(10),
+    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+      Icon(icon, size: 30, color: const Color(0xFFB4ABFF)),
+      const SizedBox(height: 8),
+      Text(title, maxLines: 3, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.white)),
+    ]),
+  );
+}
+
 class PosterCard extends StatelessWidget {
   final String title;
   final String image;
@@ -2119,14 +2189,14 @@ class PosterCard extends StatelessWidget {
               child: Container(
                 width: double.infinity,
                 color: Colors.white.withOpacity(.06),
-                child: image.isNotEmpty
+                child: webUri(image) != null
                     ? Image.network(
                         image,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            Center(child: Icon(icon, size: 42)),
+                        headers: const {'User-Agent':'AVOOZA-Player/4.3','Accept':'image/*'},
+                        errorBuilder: (_, __, ___) => PosterPlaceholder(title:title, icon:icon),
                       )
-                    : Center(child: Icon(icon, size: 42)),
+                    : PosterPlaceholder(title:title, icon:icon),
               ),
             ),
           ),

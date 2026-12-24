@@ -15,6 +15,19 @@ Uri? webUri(String input) {
       uri.host.isNotEmpty && uri.userInfo.isEmpty ? uri : null;
 }
 
+/// Resolve only artwork advertised by the user's source, including relative URLs.
+String artworkUrl(Uri base, Iterable<Object?> values) {
+  for (final value in values) {
+    final raw = value?.toString().trim() ?? '';
+    if (raw.isEmpty || ['null','none','n/a','0','-'].contains(raw.toLowerCase())) continue;
+    final parsed = Uri.tryParse(raw);
+    if (parsed == null) continue;
+    final resolved = webUri(base.resolveUri(parsed).toString());
+    if (resolved != null) return resolved.toString();
+  }
+  return '';
+}
+
 MediaKind mediaKind(Uri uri, String group, String name) {
   final path = uri.path.toLowerCase();
   final text = group.toLowerCase();
@@ -106,8 +119,8 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
       group = _metadataValue(metadata, 'group-title');
       if (group.isEmpty) group = _metadataValue(metadata, 'tvg-group');
       if (group.isEmpty) group = _metadataValue(metadata, 'group');
-      logo = _metadataValue(metadata, 'tvg-logo');
-      if (logo.isEmpty) logo = _metadataValue(metadata, 'logo');
+      logo = artworkUrl(base, ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon']
+          .map((key)=>_metadataValue(metadata,key)));
       name = comma < 0 ? '' : line.substring(comma + 1).trim();
       if (name.isEmpty) name = _metadataValue(metadata, 'tvg-name');
     } else if (upper.startsWith('#EXTGRP:')) {
@@ -123,10 +136,9 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
         final category = providedGroup.isEmpty || providedGroup.toLowerCase() == 'other'
             ? inferredGroup(title, kind) : providedGroup;
         final key = uri.toString() + '\n' + category;
-        final artwork = logo.isEmpty ? null : Uri.tryParse(logo);
-        final image = artwork == null ? null : webUri(base.resolveUri(artwork).toString());
+        final image = artworkUrl(base, [logo]);
         if (keys.add(key)) result.add(PlaylistEntry(
-          title, uri.toString(), category, image?.toString() ?? '', kind));
+          title, uri.toString(), category, image, kind));
       }
       item = false; name = ''; group = ''; logo = '';
     }
@@ -140,6 +152,82 @@ Uri preferredPlaylistUri(Uri uri) {
   if (uri.queryParameters['type']?.toLowerCase() != 'm3u' ||
       !uri.path.toLowerCase().endsWith('/get.php')) return uri;
   return uri.replace(queryParameters: {...uri.queryParametersAll, 'type': ['m3u_plus']});
+}
+
+/// Compatible get.php playlists may expose artwork on the same authorized
+/// provider API. Never send credentials to a different origin or follow redirects.
+Uri? sameProviderArtworkApi(Uri source, MediaKind kind) {
+  if (!source.path.toLowerCase().endsWith('/get.php') ||
+      (kind != MediaKind.live && kind != MediaKind.movie)) return null;
+  final user = source.queryParameters['username'];
+  final password = source.queryParameters['password'];
+  if (user == null || user.isEmpty || password == null || password.isEmpty) return null;
+  return source.replace(path: source.path.substring(0, source.path.length - 'get.php'.length) + 'player_api.php',
+      queryParameters: {'username': user, 'password': password,
+        'action': kind == MediaKind.live ? 'get_live_streams' : 'get_vod_streams'}, fragment: '');
+}
+
+String? providerStreamId(Uri source, PlaylistEntry entry) {
+  final uri = webUri(entry.url);
+  if (uri == null || uri.origin != source.origin) return null;
+  final parts = uri.pathSegments;
+  final prefix = source.pathSegments.take(source.pathSegments.length - 1).toList();
+  if (parts.length < prefix.length + 3 ||
+      List.generate(prefix.length,(i)=>parts[i] == prefix[i]).contains(false)) return null;
+  final tail = parts.skip(prefix.length).toList();
+  final expected = entry.kind == MediaKind.movie ? 'movie' : 'live';
+  if (tail.length == 4 && tail.first == expected) tail.removeAt(0);
+  if (tail.length != 3 || tail[0] != source.queryParameters['username'] ||
+      tail[1] != source.queryParameters['password']) return null;
+  return RegExp(r'^([0-9]+)(?:\.[a-zA-Z0-9]+)?$').firstMatch(tail.last)?.group(1);
+}
+
+List<PlaylistEntry> mergeProviderArtwork(Uri source, List<PlaylistEntry> entries,
+    MediaKind kind, List<dynamic> records) {
+  final images = <String,String>{};
+  for (final record in records.whereType<Map>()) {
+    final id = record['stream_id']?.toString() ?? '';
+    if (id.isEmpty) continue;
+    final art = artworkUrl(source, [record['stream_icon'],record['cover'],record['poster'],record['movie_image']]);
+    if (art.isNotEmpty) images[id] = art;
+  }
+  return entries.map((entry) {
+    if (entry.kind != kind || entry.logo.isNotEmpty) return entry;
+    final id = providerStreamId(source, entry);
+    final image = images[id];
+    return image == null ? entry : PlaylistEntry(entry.name, entry.url, entry.group, image, entry.kind);
+  }).toList();
+}
+
+Future<List<PlaylistEntry>> enrichPlaylistArtwork(Uri source, List<PlaylistEntry> entries) async {
+  final client = http.Client();
+  try {
+    final kinds = [MediaKind.live,MediaKind.movie].where((kind) =>
+      sameProviderArtworkApi(source,kind) != null &&
+      entries.any((entry) => entry.kind == kind && entry.logo.isEmpty &&
+        providerStreamId(source,entry) != null)).toList();
+    final results = await Future.wait(kinds.map((kind) async {
+      try {
+        final request = http.Request('GET', sameProviderArtworkApi(source,kind)!)
+          ..followRedirects = false
+          ..headers['Accept'] = 'application/json';
+        final response = await client.send(request).timeout(const Duration(seconds: 8));
+        if (response.statusCode != 200) return <dynamic>[];
+        final bytes = <int>[];
+        await for (final chunk in response.stream.timeout(const Duration(seconds: 8))) {
+          bytes.addAll(chunk);
+          if (bytes.length > 20000000) return <dynamic>[];
+        }
+        final data = jsonDecode(utf8.decode(bytes,allowMalformed:true));
+        return data is List ? data : <dynamic>[];
+      } catch (_) { return <dynamic>[]; }
+    })).timeout(const Duration(seconds: 12));
+    var result = entries;
+    for (var i = 0; i < kinds.length; i++) {
+      result = mergeProviderArtwork(source,result,kinds[i],results[i]);
+    }
+    return result;
+  } catch (_) { return entries; } finally { client.close(); }
 }
 
 class PlaylistCache {
