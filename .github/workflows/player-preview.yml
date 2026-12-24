@@ -1,7 +1,7 @@
 name: AVOOZA Player preview
 on:
   push:
-    branches: [avooza-player-welcome]
+    branches: [avooza-player-pairing]
   workflow_dispatch:
 concurrency:
   group: avooza-player-preview-${{ github.ref }}
@@ -20,6 +20,11 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test future website pairing service
+        run: node --test pairing-server/server.test.mjs
       - name: Create isolated Android project
         run: |
           flutter create --platforms=android --project-name=avooza_tv --org=com.avooza "$RUNNER_TEMP/player"
@@ -61,8 +66,10 @@ jobs:
           flutter test
       - name: Build debug APK
         working-directory: ${{ runner.temp }}/player
-        run: flutter build apk --debug --dart-define=AVOOZA_PREVIEW=true
+        env:
+          AVOOZA_PAIRING_ORIGIN: ${{ vars.AVOOZA_PAIRING_ORIGIN }}
+        run: flutter build apk --debug --dart-define=AVOOZA_PREVIEW=true "--dart-define=AVOOZA_PAIRING_ORIGIN=$AVOOZA_PAIRING_ORIGIN"
       - uses: actions/upload-artifact@v4
         with:
-          name: AVOOZA-PLAYER-4.1-preview
+          name: AVOOZA-PLAYER-4.2-preview
           path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-debug.apk
