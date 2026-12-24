@@ -1,0 +1,49 @@
+name: AVOOZA Player preview
+on:
+  push:
+    branches: [avooza-player-4-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Create isolated Android project
+        run: |
+          flutter create --platforms=android --project-name=avooza_tv --org=com.avooza "$RUNNER_TEMP/player"
+          cp lib/*.dart "$RUNNER_TEMP/player/lib/"
+          cp pubspec.yaml "$RUNNER_TEMP/player/"
+          rm "$RUNNER_TEMP/player/test/widget_test.dart"
+          cp test/*.dart "$RUNNER_TEMP/player/test/"
+          cd "$RUNNER_TEMP/player"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text().replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true" android:allowBackup="false"', 1)
+          s = s.replace('android:label="avooza_tv"', 'android:label="AVOOZA Player"')
+          p.write_text(s)
+          p = Path('android/app/build.gradle.kts')
+          p.write_text(p.read_text().replace('minSdk = flutter.minSdkVersion', 'minSdk = 24'))
+          PY
+      - name: Analyze and test
+        working-directory: ${{ runner.temp }}/player
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+      - name: Build debug APK
+        working-directory: ${{ runner.temp }}/player
+        run: flutter build apk --debug --dart-define=AVOOZA_PREVIEW=true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AVOOZA-PLAYER-4.0-preview
+          path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-debug.apk
