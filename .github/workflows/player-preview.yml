@@ -3,6 +3,9 @@ on:
   push:
     branches: [avooza-player-4-preview]
   workflow_dispatch:
+concurrency:
+  group: avooza-player-preview-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -27,6 +30,12 @@ jobs:
           cd "$RUNNER_TEMP/player"
           python3 - <<'PY'
           from pathlib import Path
+          import os, json, base64
+          icons = json.loads((Path(os.environ['GITHUB_WORKSPACE']) / 'branding/launcher-icon.json').read_text())
+          for density, encoded in icons.items():
+              icon = Path('android/app/src/main/res') / ('mipmap-' + density) / 'ic_launcher.png'
+              icon.parent.mkdir(parents=True, exist_ok=True)
+              icon.write_bytes(base64.b64decode(encoded, validate=True))
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text().replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true" android:allowBackup="false"', 1)
           s = s.replace('android:label="avooza_tv"', 'android:label="AVOOZA Player"')
