@@ -1,8 +1,12 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'playlist.dart';
 import 'artwork.dart';
+import 'catalogue_cache.dart';
+import 'country_labels.dart';
+import 'package:country_flags/country_flags.dart';
 import 'pro.dart';
 import 'startup.dart';
 import 'pairing.dart';
@@ -412,6 +416,7 @@ String t(String lang, String key) {
 
 class SourceStore {
   static const _secure = FlutterSecureStorage();
+  static int revision=0;
   static const keys = ['m3u_url', 'xtream_server', 'xtream_username', 'xtream_password'];
   static Future<String> get(String key) async {
     final stored = await _secure.read(key: key);
@@ -425,6 +430,7 @@ class SourceStore {
   }
   static Future<void> put(String key, String value) async {
     await _secure.write(key: key, value: value);
+    revision++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(key);
   }
@@ -432,6 +438,7 @@ class SourceStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(key);
     await _secure.delete(key: key);
+    revision++;
   }
   static Future<void> clearXtream() async {
     for (final k in keys.skip(1)) { await remove(k); }
@@ -473,6 +480,9 @@ class XtreamAccount {
     required this.username,
     required this.password,
   });
+
+  @override bool operator ==(Object other)=>other is XtreamAccount&&other.cleanServer==cleanServer&&other.username==username&&other.password==password;
+  @override int get hashCode=>Object.hash(cleanServer,username,password);
 
   String get cleanServer {
     var s = server.trim();
@@ -578,7 +588,15 @@ class SeriesItem {
   }
 }
 
+Object? decodeProviderJson(Uint8List bytes)=>jsonDecode(utf8.decode(bytes,allowMalformed:true));
+List<MovieItem> parseMovieItems((List<dynamic>,String) input)=>input.$1.whereType<Map>()
+  .map((e)=>MovieItem.fromJson(Map<String,dynamic>.from(e),base:Uri.parse(input.$2))).where((e)=>e.id>0).toList();
+List<SeriesItem> parseSeriesItems((List<dynamic>,String) input)=>input.$1.whereType<Map>()
+  .map((e)=>SeriesItem.fromJson(Map<String,dynamic>.from(e),base:Uri.parse(input.$2))).where((e)=>e.id>0).toList();
+
 class XtreamService {
+  static final _catalogueCache=CatalogueCache();
+  static final _client=http.Client();
   /// Resolve details artwork from the authorized provider response. No title
   /// matching, guesses, or calls to public metadata services.
   static List<String> detailArtworks(Uri base, dynamic payload) {
@@ -661,7 +679,7 @@ class XtreamService {
     final images=await providerLogos(account).timeout(const Duration(seconds:32),onTimeout:()=> <String,List<String>>{});
     return images['movie:$id']??[];
   }
-  static void clearArtworkCache(){_artworkCache.clear();_providerLogoCache.clear();ArtworkLoader.clear();}
+  static void clearArtworkCache(){_artworkCache.clear();_providerLogoCache.clear();_catalogueCache.clear();ArtworkLoader.clear();}
 
   static Future<List<String>> detailsPosters(XtreamAccount account, int id, {bool series = false}) {
     final action = series ? 'get_series_info' : 'get_vod_info';
@@ -676,7 +694,7 @@ class XtreamService {
   }
 
   static Future<List<String>> _loadArtwork(XtreamAccount account, int id, String action, bool series) async {
-    if (_artworkActive >= 3) {
+    if (_artworkActive >= 2) {
       final ready = Completer<void>();
       _artworkWaiters.add(ready);
       await ready.future;
@@ -722,24 +740,25 @@ class XtreamService {
     );
   }
 
-  static Future<dynamic> getJson(String url) async {
-    final r = await http.get(Uri.parse(url), headers: const {
-      'User-Agent': 'AVOOZA-Player/2.1', 'Accept': 'application/json',
-    }).timeout(const Duration(seconds: 30));
-
-    if (r.statusCode != 200) {
-      throw Exception('HTTP ${r.statusCode}');
+  static Future<dynamic> getJson(String url,{bool cached=false}) async {
+    Future<(Object?,int)> fetch() async {
+      final r=await _client.get(Uri.parse(url),headers:const {
+        'User-Agent':'AVOOZA-Player/2.1','Accept':'application/json',
+      }).timeout(const Duration(seconds:30));
+      if(r.statusCode!=200)throw Exception('HTTP ${r.statusCode}');
+      final bytes=r.bodyBytes;
+      if(bytes.length>64*1024*1024)throw const FormatException('Catalogue too large');
+      final data=bytes.length>256*1024?await compute(decodeProviderJson,bytes):decodeProviderJson(bytes);
+      return (data,bytes.length);
     }
-
-    final text = utf8.decode(r.bodyBytes, allowMalformed: true);
-    return jsonDecode(text);
+    return cached?await _catalogueCache.get(url,fetch):(await fetch()).$1;
   }
 
   static Future<List<CategoryItem>> categories(
     XtreamAccount a,
     String action,
   ) async {
-    final data = await getJson(a.api(action));
+    final data = await getJson(a.api(action),cached:true);
     if (data is! List) return [];
     return data.whereType<Map>().map((e) {
       final m = Map<String, dynamic>.from(e);
@@ -758,7 +777,7 @@ class XtreamService {
       a.api(
         'get_live_streams',
         categoryId == null ? {} : {'category_id': categoryId},
-      ),
+      ),cached:true,
     );
     if (data is! List) return [];
 
@@ -777,36 +796,37 @@ class XtreamService {
     }).where((e) => e.url.isNotEmpty).toList();
   }
 
-  static Future<List<MovieItem>> movies(
-    XtreamAccount a, {
-    String? categoryId,
-  }) async {
-    final data = await getJson(
-      a.api(
-        'get_vod_streams',
-        categoryId == null ? {} : {'category_id': categoryId},
-      ),
-    );
-    if (data is! List) return [];
-    return data
-        .whereType<Map>().map((e) => MovieItem.fromJson(Map<String, dynamic>.from(e), base: Uri.parse(a.cleanServer + '/')))
-        .where((e) => e.id > 0).toList();
+  static Future<List<MovieItem>> movies(XtreamAccount a,{String? categoryId}) async {
+    final data=await getJson(a.api('get_vod_streams',categoryId==null?{}:{'category_id':categoryId}),cached:true);
+    if(data is! List)return [];
+    final input=(data, a.cleanServer+'/');
+    return data.length>800?await compute(parseMovieItems,input):parseMovieItems(input);
   }
 
-  static Future<List<SeriesItem>> series(
-    XtreamAccount a, {
-    String? categoryId,
-  }) async {
-    final data = await getJson(
-      a.api(
-        'get_series',
-        categoryId == null ? {} : {'category_id': categoryId},
-      ),
-    );
-    if (data is! List) return [];
-    return data
-        .whereType<Map>().map((e) => SeriesItem.fromJson(Map<String, dynamic>.from(e), base: Uri.parse(a.cleanServer + '/')))
-        .where((e) => e.id > 0).toList();
+  /// Home needs twelve cards, not the entire decoded film catalogue.
+  static Future<List<MovieItem>> homeMovies(XtreamAccount a) async {
+    final data=await getJson(a.api('get_vod_streams'),cached:true);
+    if(data is! List)return [];
+    final selected=<(Map,int)>[];
+    final undated=<Map>[];
+    for(final item in data.whereType<Map>()){
+      if((int.tryParse(item['stream_id']?.toString()??'')??0)<=0)continue;
+      final added=int.tryParse(item['added']?.toString()??'')??0;
+      if(added<=0){if(undated.length<12)undated.add(item);continue;}
+      if(selected.length>=12&&added<=selected.last.$2)continue;
+      selected.add((item,added));
+      selected.sort((a,b)=>b.$2.compareTo(a.$2));
+      if(selected.length>12)selected.removeLast();
+    }
+    final rows=selected.isEmpty?undated:selected.map((x)=>x.$1).toList();
+    return parseMovieItems((rows,a.cleanServer+'/'));
+  }
+
+  static Future<List<SeriesItem>> series(XtreamAccount a,{String? categoryId}) async{
+    final data=await getJson(a.api('get_series',categoryId==null?{}:{'category_id':categoryId}),cached:true);
+    if(data is! List)return [];
+    final input=(data,a.cleanServer+'/');
+    return data.length>800?await compute(parseSeriesItems,input):parseSeriesItems(input);
   }
 
   static Future<Map<String, dynamic>> seriesInfo(
@@ -814,7 +834,7 @@ class XtreamService {
     int seriesId,
   ) async {
     final data = await getJson(
-      a.api('get_series_info', {'series_id': '$seriesId'}),
+      a.api('get_series_info', {'series_id': '$seriesId'}),cached:true,
     );
     if (data is Map) return Map<String, dynamic>.from(data);
     return {};
@@ -843,7 +863,7 @@ class HomeCatalogue {
   static Future<HomeCatalogue> load() async {
     final account = await XtreamService.loadAccount();
     if (account != null) {
-      final data = await XtreamService.movies(account);
+      final data = await XtreamService.homeMovies(account);
       return fromMovies(data.map((movie) {
         final ext = RegExp(r'^[A-Za-z0-9]+$').hasMatch(movie.extension) ? movie.extension : 'mp4';
         final url = '${account.cleanServer}/movie/${Uri.encodeComponent(account.username)}/${Uri.encodeComponent(account.password)}/${movie.id}.$ext';
@@ -892,8 +912,10 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<bool> _refreshSource({bool initial = false}) async {
     bool found = false;
+    XtreamAccount? account;
     try {
-      found = await XtreamService.loadAccount() != null ||
+      account=await XtreamService.loadAccount();
+      found = account != null ||
           webUri(await SourceStore.get('m3u_url')) != null;
     } catch (_) {}
     if (!mounted) return false;
@@ -907,12 +929,20 @@ class _HomeShellState extends State<HomeShell> {
       revision++;
       visited..clear()..add(index);
     });
+    final current=account;
+    if(current!=null){
+      // Small catalogue requests are shared with any tab opened immediately.
+      unawaited(XtreamService.categories(current,'get_live_categories').then<void>((_) {},onError:(Object _,StackTrace __){}));
+      unawaited(XtreamService.categories(current,'get_vod_categories').then<void>((_) {},onError:(Object _,StackTrace __){}));
+    }
     return found;
   }
 
   Future<bool> _sourceSettings(String source) async {
+    final before=SourceStore.revision;
     await Navigator.push(context, MaterialPageRoute(builder: (_) =>
       SettingsPage(lang: widget.lang, onLangChanged: widget.onLangChanged, initialSource: source)));
+    if(SourceStore.revision==before)return configured;
     PlaylistCache.clear(); XtreamService.clearArtworkCache();
     return _refreshSource();
   }
@@ -1036,7 +1066,7 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
         Expanded(child: NeonBackground(
-          child: IndexedStack(index: index, children: [for (int i = 0; i < pages.length; i++) visited.contains(i) ? pages[i] : const SizedBox.shrink()]),
+          child: IndexedStack(index: index, children: [for (int i = 0; i < pages.length; i++) visited.contains(i) ? TickerMode(enabled:index==i,child:pages[i]) : const SizedBox.shrink()]),
         )),
       ]),
       bottomNavigationBar: wide ? null : NavigationBar(
@@ -1113,6 +1143,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _settings() async {
+    final before=SourceStore.revision;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -1122,7 +1153,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
     );
-    if (!mounted) return;
+    if (!mounted || SourceStore.revision==before) return;
     PlaylistCache.clear(); XtreamService.clearArtworkCache();
     await _refreshSource();
   }
@@ -1283,33 +1314,15 @@ class HomePage extends StatelessWidget {
 }
 
 String? categoryFlag(String name) {
-  final n = name.trim().toLowerCase();
-  const countries = <String,String>{
-    'algeria':'DZ','algérie':'DZ','algerie':'DZ','الجزائر':'DZ','dz':'DZ',
-    'belgium':'BE','belgique':'BE','belgië':'BE','بلجيكا':'BE','be':'BE',
-    'morocco':'MA','maroc':'MA','المغرب':'MA','ma':'MA',
-    'france':'FR','فرنسا':'FR','fr':'FR','canada':'CA','كندا':'CA','ca':'CA',
-    'egypt':'EG','égypte':'EG','egypte':'EG','مصر':'EG','eg':'EG',
-    'germany':'DE','deutschland':'DE','allemagne':'DE','ألمانيا':'DE','de':'DE',
-    'italy':'IT','italie':'IT','italia':'IT','إيطاليا':'IT','it':'IT',
-    'spain':'ES','espagne':'ES','españa':'ES','إسبانيا':'ES','es':'ES',
-    'netherlands':'NL','nederland':'NL','pays-bas':'NL','هولندا':'NL','nl':'NL',
-    'tunisia':'TN','tunisie':'TN','تونس':'TN','tn':'TN',
-    'united kingdom':'GB','uk':'GB','gb':'GB','royaume-uni':'GB','المملكة المتحدة':'GB',
-    'united states':'US','usa':'US','us':'US','états-unis':'US','امريكا':'US',
-    'turkey':'TR','türkiye':'TR','turquie':'TR','تركيا':'TR','tr':'TR',
-    'portugal':'PT','البرتغال':'PT','pt':'PT','saudi arabia':'SA','السعودية':'SA','sa':'SA',
-    'uae':'AE','الإمارات':'AE','qatar':'QA','قطر':'QA','kuwait':'KW','الكويت':'KW',
-    'iraq':'IQ','العراق':'IQ','lebanon':'LB','لبنان':'LB','syria':'SY','سوريا':'SY',
-    'jordan':'JO','الأردن':'JO','palestine':'PS','فلسطين':'PS',
-    'switzerland':'CH','suisse':'CH','austria':'AT','autriche':'AT',
-    'poland':'PL','pologne':'PL','ukraine':'UA','أوكرانيا':'UA',
-    'india':'IN','inde':'IN','pakistan':'PK','china':'CN','japan':'JP',
-    'brazil':'BR','brésil':'BR','mexico':'MX','australia':'AU',
-    'sweden':'SE','norway':'NO','denmark':'DK','finland':'FI','greece':'GR',
-  };
-  final code = countries[n] ?? countries[n.split(RegExp(r'\s*[:|_•]\s*')).first.trim()];
-  return code == null ? null : String.fromCharCodes(code.codeUnits.map((c)=>c + 127397));
+  final code=categoryCountryCode(name);
+  return code==null?null:String.fromCharCodes(code.codeUnits.map((c)=>c+127397));
+}
+
+class CountryTileFlag extends StatelessWidget {
+  final String code;
+  const CountryTileFlag({super.key,required this.code});
+  @override Widget build(BuildContext context)=>CountryFlag.fromCountryCode(code,
+    theme:const ImageTheme(width:48,height:32,shape:RoundedRectangle(5)));
 }
 
 class CategoryGrid extends StatefulWidget {
@@ -1347,8 +1360,12 @@ class _CategoryGridState extends State<CategoryGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final categories = widget.categories.where((item) =>
-      item.name.toLowerCase().contains(query.trim().toLowerCase())).toList();
+    final term=query.trim().toLowerCase();
+    final categories=term.isEmpty?widget.categories:widget.categories.where((item){
+      final code=categoryCountryCode(item.name);
+      final country=code==null?null:categoryCountryName(code,widget.lang);
+      return item.name.toLowerCase().contains(term)||(country?.toLowerCase().contains(term)??false);
+    }).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1388,7 +1405,9 @@ class _CategoryGridState extends State<CategoryGrid> {
             ),
             itemBuilder: (_, i) {
               final c = categories[i];
-              final flag = categoryFlag(c.name);
+              final code=categoryCountryCode(c.name);
+              final country=code==null?null:categoryCountryName(code,widget.lang);
+              final label=country!=null&&c.name.trim().length<=3?country:c.name;
               return InkWell(
                 onTap: () => widget.onTap(c),
                 borderRadius: BorderRadius.circular(20),
@@ -1399,7 +1418,7 @@ class _CategoryGridState extends State<CategoryGrid> {
                     gradient: LinearGradient(
                       colors: [
                         const Color(0xFF17223D),
-                        flag != null ? const Color(0xFF203450) : const Color(0xFF302050),
+                        code != null ? const Color(0xFF203450) : const Color(0xFF302050),
                       ],
                     ),
                     border: Border.all(
@@ -1409,11 +1428,11 @@ class _CategoryGridState extends State<CategoryGrid> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (flag != null) Text(flag, style: const TextStyle(fontSize: 32, height: 1))
+                      if (code != null) CountryTileFlag(code:code)
                       else Icon(_iconFor(c.name), size: 30, color: const Color(0xFF75E3EB)),
                       const Spacer(),
                       Text(
-                        c.name,
+                        label,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -3596,7 +3615,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 4.9 • PRO'),
+              subtitle: const Text('Version 5.0 • PRO'),
             ),
           ],
         ),

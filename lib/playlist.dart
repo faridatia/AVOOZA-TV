@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 
 enum MediaKind { live, movie, series, radio }
@@ -301,6 +303,8 @@ Future<List<PlaylistEntry>> enrichPlaylistArtwork(Uri source,List<PlaylistEntry>
   }catch(_){return entries;}
 }
 
+List<PlaylistEntry> _decodePlaylist((Uint8List,String) data)=>parsePlaylist(utf8.decode(data.$1,allowMalformed:true),Uri.parse(data.$2));
+
 class PlaylistCache {
   static String? _source;
   static Future<List<PlaylistEntry>>? _pending;
@@ -328,19 +332,19 @@ class PlaylistCache {
           'User-Agent': 'AVOOZA-Player/4.0', 'Accept': '*/*',
         }).timeout(const Duration(seconds: 60));
         if (r.statusCode != 200) throw StateError('HTTP ' + r.statusCode.toString());
-        final entries = parsePlaylist(utf8.decode(r.bodyBytes, allowMalformed: true), address);
+        final entries = r.bodyBytes.length>256*1024
+          ?await compute(_decodePlaylist,(r.bodyBytes,address.toString()))
+          :_decodePlaylist((r.bodyBytes,address.toString()));
         if (entries.isEmpty) throw FormatException('Empty or invalid playlist');
         return entries;
       }
       final preferred = preferredPlaylistUri(uri);
       if (preferred != uri) {
         try {
-          final entries = await fetch(preferred);
-          return await enrichPlaylistArtwork(preferred,entries);
+          return await fetch(preferred);
         } catch (_) { /* Original URL fallback. */ }
       }
-      final entries = await fetch(uri);
-      return await enrichPlaylistArtwork(uri,entries);
+      return await fetch(uri);
     } catch (_) {
       if (_source == source) clear();
       rethrow;

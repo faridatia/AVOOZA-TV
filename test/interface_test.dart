@@ -158,4 +158,15 @@ void main() {
     expect(find.text('F2'),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+  testWidgets('country category renders a local rectangular flag and readable country name',(tester)async{
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:CategoryGrid(
+      lang:'fr',title:'Catégories',categories:[const CategoryItem('a','BE'),const CategoryItem('b','Documentary')],
+      onTap:(_){},
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.byType(CountryTileFlag),findsOneWidget);
+    expect(find.text('Belgique'),findsOneWidget);
+    expect(find.text('Documentary'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
 }

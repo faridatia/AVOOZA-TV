@@ -57,7 +57,7 @@ class ArtworkLoader {
     return future;
   }
   static Future<ArtworkData> _queued(String url,int generation) async {
-    if(_active>=6){
+    if(_active>=4){
       final ready=Completer<void>();_waiters.add(ready);await ready.future;
     }else{_active++;}
     final client=http.Client();
