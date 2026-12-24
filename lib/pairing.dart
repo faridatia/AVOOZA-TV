@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:qr_flutter/qr_flutter.dart';
-import 'startup.dart' show setupText;
+import 'startup.dart' show setupText, DeviceIdentity;
 
 Uri? pairingOrigin(String value) {
   final uri = Uri.tryParse(value.trim());
@@ -42,10 +42,10 @@ class LinkedSource {
 }
 
 class LinkSession {
-  final String code, pollToken;
+  final String code, pollToken, deviceId;
   final DateTime expires;
-  const LinkSession(this.code, this.pollToken, this.expires);
-  Uri qr(Uri origin) => origin.replace(path: '/pair', fragment: 'code=$code');
+  const LinkSession(this.code, this.pollToken, this.expires, this.deviceId);
+  Uri qr(Uri origin) => origin.replace(path: '/pair', fragment: 'device=$deviceId&code=$code');
 }
 
 class PairingApi {
@@ -57,14 +57,14 @@ class PairingApi {
     if (pairingOrigin(base.toString()) == null) throw ArgumentError('HTTPS origin required');
   }
 
-  Future<Map<String, dynamic>> _post(String route, {String? token}) async {
+  Future<Map<String, dynamic>> _post(String route, {String? token, Map<String,dynamic> data = const {}}) async {
     final req = http.Request('POST', base.resolve(route))..followRedirects = false;
     req.headers.addAll({
       'Content-Type':'application/json',
       'Accept':'application/json',
       if (token != null) 'Authorization':'Bearer $token',
     });
-    req.body = '{}';
+    req.body = jsonEncode(data);
     final response = await _client.send(req).timeout(const Duration(seconds: 12));
     final result = await http.Response.fromStream(response).timeout(const Duration(seconds: 12));
     if (result.statusCode == 404) throw const PairingExpired();
@@ -73,15 +73,16 @@ class PairingApi {
     if (json is! Map<String, dynamic>) throw const FormatException('invalid response');
     return json;
   }
-  Future<LinkSession> start() async {
-    final obj = await _post('/v1/pair/start');
+  Future<LinkSession> start({required String deviceId}) async {
+    if (!DeviceIdentity.validPublicId(deviceId)) throw const FormatException('invalid device ID');
+    final obj = await _post('/v1/pair/start', data:{'device_id':deviceId});
     final code = obj['code'], token = obj['poll_token'], seconds = obj['expires_in'];
-    if (code is! String || !RegExp(r'^[A-F0-9]{24}$').hasMatch(code) ||
+    if (code is! String || !RegExp(r'^[0-9]{8}$').hasMatch(code) ||
         token is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(token) ||
         seconds is! int || seconds < 1 || seconds > 300) {
       throw const FormatException('invalid session');
     }
-    return LinkSession(code, token, DateTime.now().add(Duration(seconds: seconds)));
+    return LinkSession(code, token, DateTime.now().add(Duration(seconds: seconds)), deviceId);
   }
   Future<LinkedSource?> poll(LinkSession session) async {
     if (!DateTime.now().isBefore(session.expires)) throw const PairingExpired();
@@ -134,7 +135,9 @@ class _PairingPageState extends State<PairingPage> {
     if (old != null) unawaited(api.cancel(old));
     setState(() { starting = true; session = null; delivered = null; issue = null; });
     try {
-      final linked = await api.start();
+      final identity = await DeviceIdentity.load();
+      if (!mounted || generation != attempt) return;
+      final linked = await api.start(deviceId: identity.id);
       if (!mounted || generation != attempt) { await api.cancel(linked); return; }
       setState(() => session = linked);
       timer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
@@ -217,7 +220,14 @@ class _PairingPageState extends State<PairingPage> {
             const SizedBox(height: 14),
             Text(widget.origin.host, textAlign: TextAlign.center),
             const SizedBox(height: 7),
-            SelectableText(active.code, textDirection: TextDirection.ltr, textAlign: TextAlign.center),
+            Text('Device ID',textAlign:TextAlign.center,style:const TextStyle(color:Colors.white70)),
+            SelectableText(active.deviceId,textDirection:TextDirection.ltr,textAlign:TextAlign.center,
+              style:const TextStyle(fontSize:24,fontWeight:FontWeight.w800)),
+            const SizedBox(height:12),
+            Text(t('8-digit link code','رمز الربط (8 أرقام)','Code à 8 chiffres','8-cijferige koppelcode'),
+              textAlign:TextAlign.center),
+            SelectableText(active.code, textDirection: TextDirection.ltr, textAlign: TextAlign.center,
+              style:const TextStyle(fontSize:32,letterSpacing:3,fontWeight:FontWeight.w900)),
             TextButton.icon(onPressed: () => Clipboard.setData(ClipboardData(text: active.code)),
               icon: const Icon(Icons.copy_rounded), label: Text(t('Copy link code','نسخ الرمز','Copier le code','Kopieer code'))),
             Text(t('This temporary code expires within five minutes. Do not share it.','ينتهي الرمز المؤقت خلال خمس دقائق. لا تشاركه.',

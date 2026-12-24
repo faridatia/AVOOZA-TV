@@ -49,22 +49,21 @@ void main() {
     expect(HomeCatalogue.fromMovies([const HomeMovie('Undated', '', 'https://example.com')]).dated, isFalse);
   });
 
-  testWidgets('device setup masks the key and selects the requested source', (tester) async {
+  testWidgets('device setup shows friendly public ID and never displays the internal key', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     String? selected;
     bool continued = false;
     await tester.pumpWidget(MaterialApp(home: DeviceSetupPage(
       lang: 'en', configured: false,
-      loadIdentity: () async => const DeviceIdentity('AV-TEST', 'SECRET-TEST'),
+      loadIdentity: () async => const DeviceIdentity('A2-3T-BE-5Z', 'SECRET-TEST'),
       onAddSource: (source) async { selected = source; return true; },
       onContinue: () => continued = true,
     )));
     await tester.pumpAndSettle();
     expect(find.text('SECRET-TEST'), findsNothing);
-    await tester.tap(find.byTooltip('Show key'));
-    await tester.pumpAndSettle();
-    expect(find.text('SECRET-TEST'), findsOneWidget);
+    expect(find.text('A2-3T-BE-5Z'), findsOneWidget);
+    expect(find.byTooltip('Show key'), findsNothing);
     await tester.ensureVisible(find.text('M3U URL'));
     await tester.tap(find.text('M3U URL'));
     await tester.pumpAndSettle();

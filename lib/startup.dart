@@ -68,11 +68,18 @@ class DeviceIdentity {
   static const _storage = FlutterSecureStorage();
   static Future<DeviceIdentity>? _pending;
 
+  static bool validPublicId(String value) => RegExp(r'^[A-Z0-9]{2}(?:-[A-Z0-9]{2}){3}$').hasMatch(value);
+  static String generatePublicId() {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    final random = Random.secure();
+    return List.generate(4, (_)=>List.generate(2, (_)=>alphabet[random.nextInt(alphabet.length)]).join()).join('-');
+  }
   static Future<DeviceIdentity> load() => _pending ??= _read();
   static Future<DeviceIdentity> _read() async {
     try {
       final currentId = await _storage.read(key: 'avooza_device_id_v1');
       final currentKey = await _storage.read(key: 'avooza_device_key_v1');
+      final currentAlias = await _storage.read(key: 'avooza_device_public_id_v2');
       String randomHex(int bytes) {
         final random = Random.secure();
         return List.generate(bytes, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join().toUpperCase();
@@ -81,7 +88,9 @@ class DeviceIdentity {
       final key = currentKey ?? randomHex(16);
       if (currentId == null) await _storage.write(key: 'avooza_device_id_v1', value: id);
       if (currentKey == null) await _storage.write(key: 'avooza_device_key_v1', value: key);
-      return DeviceIdentity(id, key);
+      final alias = currentAlias != null && validPublicId(currentAlias) ? currentAlias : generatePublicId();
+      if (alias != currentAlias) await _storage.write(key:'avooza_device_public_id_v2', value:alias);
+      return DeviceIdentity(alias, key);
     } catch (_) {
       _pending = null;
       rethrow;
@@ -106,7 +115,7 @@ class DeviceSetupPage extends StatefulWidget {
 class _DeviceSetupPageState extends State<DeviceSetupPage> {
   late Future<DeviceIdentity> identity;
   late bool configured;
-  bool reveal = false, busy = false;
+  bool busy = false;
 
   @override
   void initState() {
@@ -137,7 +146,7 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
       content: Text(txt('Copied', 'تم النسخ', 'Copié', 'Gekopieerd'))));
   }
 
-  Widget credential(String label, String value, {bool secret = false}) {
+  Widget credential(String label, String value) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       margin: const EdgeInsets.only(bottom: 10),
@@ -147,14 +156,10 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(label, style: const TextStyle(fontSize: 12, color: Colors.white70)),
           const SizedBox(height: 6),
-          Text(secret && !reveal ? '•••• •••• •••• ••••' : value,
+          Text(value,
             textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
         ])),
-        if (secret) IconButton(onPressed: () => setState(() => reveal = !reveal),
-          tooltip: reveal ? txt('Hide key','إخفاء المفتاح','Masquer la clé','Sleutel verbergen')
-            : txt('Show key','إظهار المفتاح','Afficher la clé','Sleutel tonen'),
-          icon: Icon(reveal ? Icons.visibility_off_outlined : Icons.visibility_outlined)),
-        IconButton(onPressed: secret && !reveal ? null : () => copy(value), tooltip: txt('Copy','نسخ','Copier','Kopiëren'),
+        IconButton(onPressed: () => copy(value), tooltip: txt('Copy','نسخ','Copier','Kopiëren'),
           icon: const Icon(Icons.copy_rounded)),
       ]),
     );
@@ -178,7 +183,16 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           return Column(children: [
             credential('Device ID', snap.data!.id),
-            credential('Device Key', snap.data!.key, secret: true),
+            Text(widget.onPair == null
+              ? txt('The 8-digit activation code will be available when website linking launches.',
+                  'رمز الربط المكوّن من 8 أرقام سيكون متاحاً بعد إطلاق الموقع.',
+                  'Le code à 8 chiffres sera disponible au lancement du site.',
+                  'De 8-cijferige code is beschikbaar zodra de website live is.')
+              : txt('Open website linking to generate your 8-digit code.',
+                  'افتح الربط عبر الموقع لإنشاء رمز من 8 أرقام.',
+                  'Ouvrez l’association web pour générer votre code à 8 chiffres.',
+                  'Open websitekoppeling voor je 8-cijferige code.'),
+              textAlign: TextAlign.center, style: const TextStyle(color:Colors.white70)),
           ]);
         }),
         Text(widget.onPair == null

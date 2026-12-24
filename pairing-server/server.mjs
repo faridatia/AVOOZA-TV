@@ -1,10 +1,12 @@
 import http from 'node:http';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
-const validCode = value => typeof value === 'string' && /^[A-F0-9]{24}$/.test(value);
+const validCode = value => typeof value === 'string' && /^[0-9]{8}$/.test(value);
+const validDevice = value => typeof value === 'string' && /^[A-Z0-9]{2}(?:-[A-Z0-9]{2}){3}$/.test(value);
+const codeKey = (device,code) => sha(device + ':' + code);
 const tokenPattern = /^[a-f0-9]{64}$/;
 function safeUrl(input) {
   if (typeof input !== 'string' || input.length > 8192) return null;
@@ -46,7 +48,7 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
     res.writeHead(status, {...common, 'Content-Type':'application/json; charset=utf-8'});
     res.end(JSON.stringify(value));
   }
-  function remove(key, session) { sessions.delete(key); codes.delete(session.codeHash); }
+  function remove(key, session) { sessions.delete(key); if(codes.get(session.codeHash)===key)codes.delete(session.codeHash); }
   function prune() {
     const now = clock();
     for (const [key, session] of sessions) if (session.expires <= now) remove(key, session);
@@ -75,10 +77,20 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
       if (req.headers.origin && req.headers.origin !== publicOrigin) return json(res, 403, {error:'origin'});
       if (path === '/v1/pair/start') {
         if (limited(req,'start',20) || sessions.size >= maxSessions) return json(res,429,{error:'limited'});
-        await body(req);
-        const code = randomBytes(12).toString('hex').toUpperCase();
+        const input = await body(req);
+        const device = typeof input?.device_id === 'string' ? input.device_id.trim().toUpperCase() : '';
+        if (!validDevice(device)) return json(res,400,{error:'invalid_device'});
+        if (limited(req,'start-device:'+device,5)) return json(res,429,{error:'limited'});
+        let code, codeHash;
+        for (let i=0;i<10;i++) {
+          code=randomInt(100_000_000).toString().padStart(8,'0');
+          codeHash=codeKey(device,code);
+          if (!codes.has(codeHash)) break;
+          codeHash=null;
+        }
+        if (!codeHash) return json(res,429,{error:'limited'});
         const poll = randomBytes(32).toString('hex');
-        const codeHash = sha(code), key = sha(poll);
+        const key = sha(poll);
         sessions.set(key, {codeHash, expires:clock()+ttlMs, source:null});
         codes.set(codeHash,key);
         return json(res,201,{code,poll_token:poll,expires_in:Math.floor(ttlMs/1000)});
@@ -86,10 +98,12 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
       if (path === '/v1/pair/claim') {
         if (limited(req,'claim',30)) return json(res,429,{error:'limited'});
         const input = await body(req);
-        const code = typeof input?.code === 'string' ? input.code.replace(/[\s-]/g,'').toUpperCase():'';
+        const code = typeof input?.code === 'string' ? input.code.trim():'';
+        const device = typeof input?.device_id === 'string' ? input.device_id.trim().toUpperCase():'';
         const value = source(input?.source);
-        if (!validCode(code) || !value) return json(res,400,{error:'invalid'});
-        const key = codes.get(sha(code));
+        if (!validCode(code) || !validDevice(device) || !value) return json(res,400,{error:'invalid'});
+        if (limited(req,'claim-device:'+device,8)) return json(res,429,{error:'limited'});
+        const key = codes.get(codeKey(device,code));
         const session = key && sessions.get(key);
         if (!session || session.source || session.expires <= clock()) return json(res,404,{error:'unavailable'});
         session.source = value;
