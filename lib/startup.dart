@@ -93,10 +93,11 @@ class DeviceSetupPage extends StatefulWidget {
   final String lang;
   final Future<bool> Function(String source) onAddSource;
   final bool configured;
+  final Future<bool> Function()? onPair;
   final VoidCallback? onContinue;
   final Future<DeviceIdentity> Function()? loadIdentity;
   const DeviceSetupPage({super.key, required this.lang, required this.onAddSource,
-    required this.configured, this.onContinue, this.loadIdentity});
+    required this.configured, this.onContinue, this.loadIdentity, this.onPair});
 
   @override
   State<DeviceSetupPage> createState() => _DeviceSetupPageState();
@@ -118,7 +119,9 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
   Future<void> add(String source) async {
     setState(() => busy = true);
     try {
-      final ready = await widget.onAddSource(source);
+      final ready = source == 'website' && widget.onPair != null
+        ? await widget.onPair!()
+        : await widget.onAddSource(source);
       if (mounted) setState(() => configured = ready);
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -178,10 +181,15 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
             credential('Device Key', snap.data!.key, secret: true),
           ]);
         }),
-        Text(txt('Local device identifiers. Website pairing is not available yet.',
-          'معرّفات محلية للجهاز. الربط عبر الموقع غير متاح بعد.',
-          'Identifiants locaux. L’association via le site n’est pas encore disponible.',
-          'Lokale apparaat-ID’s. Koppeling via de website is nog niet beschikbaar.'),
+        Text(widget.onPair == null
+          ? txt('Local identifiers. Website pairing will be enabled after the service launches.',
+            'معرّفات محلية. سيُفعّل الربط بعد إطلاق خدمة الموقع.',
+            'Identifiants locaux. L’association sera activée après le lancement.',
+            'Lokale ID’s. Koppeling wordt na de lancering geactiveerd.')
+          : txt('Local identifiers. Use a separate temporary QR code to link online.',
+            'معرّفات محلية. استعمل رمز QR مؤقتاً منفصلاً للربط.',
+            'Identifiants locaux. Utilisez un code QR temporaire distinct.',
+            'Lokale ID’s. Gebruik een aparte tijdelijke QR-code.'),
           style: const TextStyle(fontSize: 12, color: Colors.white70)),
         const SizedBox(height: 23),
         Row(children: [
@@ -197,6 +205,12 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
         const SizedBox(height: 8),
         OutlinedButton.icon(onPressed: busy ? null : () => add('xtream'),
           icon: const Icon(Icons.dns_rounded), label: const Text('Xtream Codes')),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(onPressed: busy || widget.onPair == null ? null : () => add('website'),
+          icon: const Icon(Icons.qr_code_rounded),
+          label: Text(widget.onPair != null
+            ? txt('Link via website','الربط عبر الموقع','Associer via le site','Koppelen via website')
+            : txt('Website linking · coming soon','الربط بالموقع · قريباً','Association web · bientôt','Website koppelen · binnenkort'))),
         const SizedBox(height: 8),
         TextButton(onPressed: busy ? null : (widget.onContinue ?? () => Navigator.pop(context)),
           child: Text(configured ? txt('Continue','متابعة','Continuer','Doorgaan')
