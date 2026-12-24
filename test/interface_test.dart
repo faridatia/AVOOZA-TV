@@ -104,4 +104,28 @@ void main() {
     expect(find.byType(PosterPlaceholder),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+
+  test('catch-all catalogue opens films directly, real categories stay separate', () {
+    expect(directMediaCatalogue([]),isTrue);
+    expect(directMediaCatalogue([const CategoryItem('1','Other')]),isTrue);
+    expect(directMediaCatalogue([const CategoryItem('1','Action')]),isFalse);
+    expect(directMediaCatalogue([const CategoryItem('1','Other'),const CategoryItem('2','Action')]),isFalse);
+  });
+  test('provider details use actual artwork, preserving HTTP and HTTPS', () {
+    final base=Uri.parse('http://example.com:8080/');
+    expect(XtreamService.detailArtwork(base,{'info':{'movie_image':'/image.jpg'}}),'http://example.com:8080/image.jpg');
+    expect(XtreamService.detailArtwork(base,{'info':{'movie_image':'null','cover':'https://images.example.com/cover.jpg'}}),'https://images.example.com/cover.jpg');
+    expect(XtreamService.detailArtwork(base,{'info':{'backdrop_path':['https://images.example.com/background.jpg']}}),'https://images.example.com/background.jpg');
+    expect(XtreamService.detailArtwork(base,{'info':{'movie_image':'file:///etc/file'}}),'');
+  });
+  testWidgets('missing poster requests details and retains fallback if unavailable', (tester) async {
+    int calls=0;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:ProviderArtworkImage(
+      image:'',fallback:const Text('No artwork'),loadImage:() async {calls++;return '';},
+    ))));
+    await tester.pumpAndSettle();
+    expect(calls,1);
+    expect(find.text('No artwork'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
 }

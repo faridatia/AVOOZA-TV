@@ -493,6 +493,14 @@ class CategoryItem {
   const CategoryItem(this.id, this.name);
 }
 
+/// Keep explicit provider categories; a sole catch-all should not add a screen.
+bool directMediaCatalogue(List<CategoryItem> categories) {
+  if (categories.isEmpty) return true;
+  if (categories.length != 1) return false;
+  final name = categories.single.name.trim().toLowerCase();
+  return const {'other','others','all','all movies','all series','vod','movies','films','series','autres','autre','tout','tous','غير مصنف','أخرى','الكل'}.contains(name);
+}
+
 class MovieItem {
   final int id;
   final String name;
@@ -516,7 +524,7 @@ class MovieItem {
     return MovieItem(
       id: int.tryParse(j['stream_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Movie',
-      poster: artworkUrl(base ?? Uri(), [j['stream_icon'],j['cover'],j['poster'],j['movie_image']]),
+      poster: artworkUrl(base ?? Uri(), [j['stream_icon'],j['cover_big'],j['cover'],j['poster'],j['movie_image'],j['backdrop_path']]),
       extension: j['container_extension']?.toString() ?? 'mp4',
       categoryId: j['category_id']?.toString() ?? '',
       rating: double.tryParse(j['rating']?.toString() ?? '') ?? 0,
@@ -546,7 +554,7 @@ class SeriesItem {
     return SeriesItem(
       id: int.tryParse(j['series_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Series',
-      cover: artworkUrl(base ?? Uri(), [j['cover'],j['stream_icon'],j['poster']]),
+      cover: artworkUrl(base ?? Uri(), [j['cover'],j['cover_big'],j['stream_icon'],j['poster'],j['backdrop_path']]),
       categoryId: j['category_id']?.toString() ?? '',
       plot: j['plot']?.toString() ?? '',
       rating: j['rating']?.toString() ?? '',
@@ -555,6 +563,116 @@ class SeriesItem {
 }
 
 class XtreamService {
+  /// Resolve details artwork from the authorized provider response. No title
+  /// matching, guesses, or calls to public metadata services.
+  static String detailArtwork(Uri base, dynamic payload) {
+    if (payload is! Map) return '';
+    final info = payload['info'] is Map ? payload['info'] as Map : const {};
+    final movie = payload['movie_data'] is Map ? payload['movie_data'] as Map : const {};
+    return artworkUrl(base, [info['movie_image'],info['cover_big'],info['cover'],
+      info['poster'],info['stream_icon'],movie['stream_icon'],movie['cover'],
+      payload['cover'],payload['poster'],info['backdrop_path']]);
+  }
+
+  /// Bound optional lookups to keep playback and browsing responsive.
+  static final _artworkCache = <(XtreamAccount,String,int),Future<String>>{};
+  static int _artworkActive = 0;
+  static final _artworkWaiters = <Completer<void>>[];
+  static final _providerLogoCache = <XtreamAccount,Future<Map<String,String>>>{};
+
+  /// Some servers publish logos in their extended M3U even when their JSON
+  /// stream list has no image. Match by ID and same provider, not title.
+  static Future<Map<String,String>> providerLogos(XtreamAccount account) {
+    if (_providerLogoCache.containsKey(account)) return _providerLogoCache[account]!;
+    if (_providerLogoCache.length >= 4) _providerLogoCache.remove(_providerLogoCache.keys.first);
+    return _providerLogoCache[account] = _fetchProviderLogos(account);
+  }
+  static Future<Map<String,String>> _fetchProviderLogos(XtreamAccount account) async {
+    final client = http.Client();
+    try {
+      final source = Uri.parse(account.cleanServer + '/get.php').replace(queryParameters:{
+        'username':account.username,'password':account.password,'type':'m3u_plus','output':'ts'});
+      final request=http.Request('GET',source)..followRedirects=false
+        ..headers['Accept']='*/*';
+      final response=await client.send(request).timeout(const Duration(seconds:8));
+      if(response.statusCode!=200)return {};
+      final bytes=<int>[];
+      await for(final chunk in response.stream.timeout(const Duration(seconds:8))) {
+        bytes.addAll(chunk);
+        if(bytes.length>20000000)return {};
+      }
+      final entries=parsePlaylist(utf8.decode(bytes,allowMalformed:true),source);
+      final logos=<String,String>{};
+      for(final entry in entries) {
+        if(entry.kind != MediaKind.live || entry.logo.isEmpty)continue;
+        final id=providerStreamId(source,entry);
+        if(id!=null)logos[id]=entry.logo;
+      }
+      return logos;
+    } catch (_) {return {};}
+    finally {client.close();}
+  }
+
+  static Future<List<Channel>> fillMissingLogos(XtreamAccount account,List<Channel> channels) async {
+    if(!channels.any((c)=>c.logo.isEmpty))return channels;
+    final logos=await providerLogos(account).timeout(const Duration(seconds:12),onTimeout:()=> <String,String>{});
+    if(logos.isEmpty)return channels;
+    final source=Uri.parse(account.cleanServer+'/get.php').replace(queryParameters:{
+      'username':account.username,'password':account.password});
+    return channels.map((channel){
+      if(channel.logo.isNotEmpty)return channel;
+      final id=providerStreamId(source,PlaylistEntry(channel.name,channel.url,channel.group,'',MediaKind.live));
+      final logo=logos[id];
+      return logo==null?channel:Channel(name:channel.name,url:channel.url,group:channel.group,
+        logo:logo,kind:channel.kind,alternateUrl:channel.alternateUrl);
+    }).toList();
+  }
+
+  static void clearArtworkCache() { _artworkCache.clear(); _providerLogoCache.clear(); }
+
+  static Future<String> detailsPoster(XtreamAccount account, int id, {bool series = false}) {
+    final action = series ? 'get_series_info' : 'get_vod_info';
+    final key = (account,action,id);
+    if (_artworkCache.containsKey(key)) return _artworkCache[key]!;
+    if (_artworkWaiters.length >= 24) return Future.value('');
+    if (_artworkCache.length >= 200) _artworkCache.remove(_artworkCache.keys.first);
+    return _artworkCache[key] = _loadArtwork(account,id,action,series);
+  }
+
+  static Future<String> _loadArtwork(XtreamAccount account, int id, String action, bool series) async {
+    if (_artworkActive >= 3) {
+      final ready = Completer<void>();
+      _artworkWaiters.add(ready);
+      await ready.future;
+      // Slot transferred by the completing request.
+    } else {
+      _artworkActive++;
+    }
+    final client = http.Client();
+    try {
+      final uri = Uri.parse(account.api(action,{(series ? 'series_id' : 'vod_id'): '$id'}));
+      final request = http.Request('GET',uri)..followRedirects = false
+        ..headers['Accept'] = 'application/json';
+      final response = await client.send(request).timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) return '';
+      final bytes = <int>[];
+      await for (final chunk in response.stream.timeout(const Duration(seconds: 8))) {
+        bytes.addAll(chunk);
+        if (bytes.length > 2000000) return '';
+      }
+      return detailArtwork(Uri.parse(account.cleanServer + '/'),jsonDecode(utf8.decode(bytes,allowMalformed:true)));
+    } catch (_) {
+      return '';
+    } finally {
+      client.close();
+      if (_artworkWaiters.isEmpty) {
+        _artworkActive--;
+      } else {
+        _artworkWaiters.removeAt(0).complete();
+      }
+    }
+  }
+
   static Future<XtreamAccount?> loadAccount() async {
     final server = await SourceStore.get('xtream_server');
     final username = await SourceStore.get('xtream_username');
@@ -614,7 +732,7 @@ class XtreamService {
         name: m['name']?.toString() ?? 'Channel',
         url: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.ts',
         group: m['category_id']?.toString() ?? '',
-        logo: artworkUrl(Uri.parse(a.cleanServer + '/'), [m['stream_icon'],m['logo'],m['tvg_logo']]),
+        logo: artworkUrl(Uri.parse(a.cleanServer + '/'), [m['stream_icon'],m['logo'],m['tvg_logo'],m['tvg-logo'],m['icon'],m['image']]),
         alternateUrl: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.m3u8',
       );
     }).where((e) => e.url.isNotEmpty).toList();
@@ -667,7 +785,8 @@ class XtreamService {
 class HomeMovie {
   final String title, poster, url, rating;
   final int added;
-  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0});
+  final Future<String> Function()? loadPoster;
+  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0, this.loadPoster});
 }
 
 class HomeCatalogue {
@@ -689,7 +808,8 @@ class HomeCatalogue {
         final ext = RegExp(r'^[A-Za-z0-9]+$').hasMatch(movie.extension) ? movie.extension : 'mp4';
         final url = '${account.cleanServer}/movie/${Uri.encodeComponent(account.username)}/${Uri.encodeComponent(account.password)}/${movie.id}.$ext';
         return HomeMovie(movie.name, movie.poster, url,
-          rating: movie.rating > 0 ? movie.rating.toString() : '', added: movie.added);
+          rating: movie.rating > 0 ? movie.rating.toString() : '', added: movie.added,
+          loadPoster: () => XtreamService.detailsPoster(account,movie.id));
       }).toList());
     }
     final source = await SourceStore.get('m3u_url');
@@ -750,7 +870,7 @@ class _HomeShellState extends State<HomeShell> {
   Future<bool> _sourceSettings(String source) async {
     await Navigator.push(context, MaterialPageRoute(builder: (_) =>
       SettingsPage(lang: widget.lang, onLangChanged: widget.onLangChanged, initialSource: source)));
-    PlaylistCache.clear();
+    PlaylistCache.clear(); XtreamService.clearArtworkCache();
     return _refreshSource();
   }
 
@@ -781,11 +901,11 @@ class _HomeShellState extends State<HomeShell> {
           }
         } catch (_) { /* Existing settings can be inspected and re-entered manually. */ }
       }
-      PlaylistCache.clear();
+      PlaylistCache.clear(); XtreamService.clearArtworkCache();
       await _refreshSource();
       throw const FormatException('source import failed');
     }
-    PlaylistCache.clear();
+    PlaylistCache.clear(); XtreamService.clearArtworkCache();
     return _refreshSource();
   }
 
@@ -811,7 +931,7 @@ class _HomeShellState extends State<HomeShell> {
         openDevice: _device,
         sourceConfigured: configured,
         catalogue: catalogue,
-        onReload: () { PlaylistCache.clear(); _refreshSource(); },
+        onReload: () { PlaylistCache.clear(); XtreamService.clearArtworkCache(); _refreshSource(); },
         openTab: _select,
       ),
       LivePage(
@@ -960,7 +1080,7 @@ class _HomeShellState extends State<HomeShell> {
       ),
     );
     if (!mounted) return;
-    PlaylistCache.clear();
+    PlaylistCache.clear(); XtreamService.clearArtworkCache();
     await _refreshSource();
   }
 }
@@ -1036,7 +1156,7 @@ class HomePage extends StatelessWidget {
                 itemBuilder: (_, i) {
                   final movie = library.movies[i];
                   return SizedBox(width: 126, child: PosterCard(title: movie.title,
-                    image: webUri(movie.poster) != null ? movie.poster : '', rating: movie.rating,
+                    key: ValueKey((movie.title,movie.added)), image: movie.poster, rating: movie.rating, loadImage: movie.loadPoster,
                     icon: Icons.movie_rounded, onTap: () => play(context, movie)));
                 })),
             ],
@@ -1076,9 +1196,10 @@ class HomePage extends StatelessWidget {
           colors: [Color(0xFF25114E), Color(0xFF111A3B), Color(0xFF0B1020)]),
         border: Border.all(color: const Color(0xFF514280))),
       child: Stack(children: [
-        if (featured != null && webUri(featured.poster) != null)
+        if (featured != null)
           PositionedDirectional(end: 0, top: 0, bottom: 0, width: 180,
-            child: Image.network(featured.poster, fit: BoxFit.cover, headers: const {'User-Agent':'AVOOZA-Player/4.3','Accept':'image/*'}, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
+            child: ProviderArtworkImage(key: ValueKey((featured.title,featured.added)), image: featured.poster,
+              loadImage: featured.loadPoster, fallback: const SizedBox.shrink())),
         if (featured != null)
           Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
             begin: AlignmentDirectional.centerStart, end: AlignmentDirectional.centerEnd,
@@ -1451,6 +1572,7 @@ class LiveCategoryPage extends StatefulWidget {
   final XtreamAccount? account;
   final String? categoryId;
   final List<Channel>? localChannels;
+  final bool embedded;
 
   const LiveCategoryPage({
     super.key,
@@ -1459,6 +1581,7 @@ class LiveCategoryPage extends StatefulWidget {
     required this.account,
     required this.categoryId,
     required this.localChannels,
+    this.embedded = false,
   });
 
   @override
@@ -1502,6 +1625,15 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
         visible = data.where((c) => c.name.toLowerCase().contains(q)).toList();
         loading = false;
       });
+      if(widget.account != null && data.any((c)=>c.logo.isEmpty)) {
+        final enriched = await XtreamService.fillMissingLogos(widget.account!,data);
+        if (!mounted || !identical(all,data)) return;
+        setState(() {
+          all=enriched;
+          final q=search.text.toLowerCase().trim();
+          visible=all.where((c)=>c.name.toLowerCase().contains(q)).toList();
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1523,7 +1655,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: widget.embedded ? null : AppBar(title: Text(widget.title)),
       body: NeonBackground(
         child: Column(
           children: [
@@ -1638,6 +1770,10 @@ class _LocalMediaPageState extends State<LocalMediaPage> {
       final channels = snap.data ?? [];
       if (channels.isEmpty) return Center(child: Text(t(widget.lang, 'noContent')));
       final groups = channels.map((e) => e.group).toSet().toList()..sort();
+      if (directMediaCatalogue(groups.map((g)=>CategoryItem(g,g)).toList())) {
+        return LiveCategoryPage(lang:widget.lang,title:t(widget.lang,widget.kind == MediaKind.movie ? 'movies' : 'series'),
+          account:null,categoryId:null,localChannels:channels,embedded:true);
+      }
       return CategoryGrid(lang: widget.lang, title: t(widget.lang, 'categories'),
         categories: groups.map((e) => CategoryItem(e, e)).toList(),
         onTap: (c) => Navigator.push(context, MaterialPageRoute(
@@ -1716,8 +1852,9 @@ class _MoviesPageState extends State<MoviesPage> {
       return LocalMediaPage(lang: widget.lang, kind: MediaKind.movie);
     }
 
-    if (categories.isEmpty) {
-      return Center(child: Text(t(widget.lang, 'noContent')));
+    if (directMediaCatalogue(categories)) {
+      return MovieCategoryPage(lang:widget.lang,account:account!,
+        category:CategoryItem('',t(widget.lang,'movies')), embedded:true);
     }
 
     return CategoryGrid(
@@ -1756,12 +1893,14 @@ class MovieCategoryPage extends StatefulWidget {
   final String lang;
   final XtreamAccount account;
   final CategoryItem category;
+  final bool embedded;
 
   const MovieCategoryPage({
     super.key,
     required this.lang,
     required this.account,
     required this.category,
+    this.embedded = false,
   });
 
   @override
@@ -1792,7 +1931,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
     try {
       final data = await XtreamService.movies(
         widget.account,
-        categoryId: widget.category.id,
+        categoryId: widget.category.id.isEmpty ? null : widget.category.id,
       );
       if (!mounted) return;
       setState(() {
@@ -1822,7 +1961,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.category.name)),
+      appBar: widget.embedded ? null : AppBar(title: Text(widget.category.name)),
       body: NeonBackground(
         child: Column(
           children: [
@@ -1876,8 +2015,9 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
           itemBuilder: (_, i) {
             final m = visible[i];
             return PosterCard(
-              title: m.name,
+              key: ValueKey(m.id), title: m.name,
               image: m.poster,
+              loadImage: () => XtreamService.detailsPoster(widget.account,m.id),
               rating: m.rating > 0 ? m.rating.toString() : '',
               icon: Icons.movie_rounded,
               onTap: () {
@@ -1969,8 +2109,9 @@ class _SeriesPageState extends State<SeriesPage> {
       return LocalMediaPage(lang: widget.lang, kind: MediaKind.series);
     }
 
-    if (categories.isEmpty) {
-      return Center(child: Text(t(widget.lang, 'noContent')));
+    if (directMediaCatalogue(categories)) {
+      return SeriesCategoryPage(lang:widget.lang,account:account!,
+        category:CategoryItem('',t(widget.lang,'series')), embedded:true);
     }
 
     return CategoryGrid(
@@ -1997,12 +2138,14 @@ class SeriesCategoryPage extends StatefulWidget {
   final String lang;
   final XtreamAccount account;
   final CategoryItem category;
+  final bool embedded;
 
   const SeriesCategoryPage({
     super.key,
     required this.lang,
     required this.account,
     required this.category,
+    this.embedded = false,
   });
 
   @override
@@ -2033,7 +2176,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
     try {
       final data = await XtreamService.series(
         widget.account,
-        categoryId: widget.category.id,
+        categoryId: widget.category.id.isEmpty ? null : widget.category.id,
       );
       if (!mounted) return;
       setState(() {
@@ -2063,7 +2206,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.category.name)),
+      appBar: widget.embedded ? null : AppBar(title: Text(widget.category.name)),
       body: NeonBackground(
         child: Column(
           children: [
@@ -2117,8 +2260,9 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
           itemBuilder: (_, i) {
             final s = visible[i];
             return PosterCard(
-              title: s.name,
+              key: ValueKey(s.id), title: s.name,
               image: s.cover,
+              loadImage: () => XtreamService.detailsPoster(widget.account,s.id,series: true),
               rating: s.rating,
               icon: Icons.video_library_rounded,
               onTap: () {
@@ -2159,12 +2303,47 @@ class PosterPlaceholder extends StatelessWidget {
   );
 }
 
+/// Try the advertised image first; when absent/broken, try the optional
+/// provider details endpoint and keep a useful placeholder while loading.
+class ProviderArtworkImage extends StatefulWidget {
+  final String image;
+  final Future<String> Function()? loadImage;
+  final Widget fallback;
+  const ProviderArtworkImage({super.key, required this.image, required this.fallback, this.loadImage});
+  @override State<ProviderArtworkImage> createState() => _ProviderArtworkImageState();
+}
+class _ProviderArtworkImageState extends State<ProviderArtworkImage> {
+  Future<String>? pending;
+  @override void didUpdateWidget(covariant ProviderArtworkImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.image != widget.image) pending = null;
+  }
+  Widget _details() {
+    if (widget.loadImage == null) return widget.fallback;
+    pending ??= widget.loadImage!();
+    return FutureBuilder<String>(future:pending,builder:(context,snapshot) {
+      final image = snapshot.data ?? '';
+      if (webUri(image) == null || image == widget.image) return widget.fallback;
+      return Image.network(image,fit:BoxFit.cover,
+        headers:const {'User-Agent':'AVOOZA-Player/4.4','Accept':'image/*'},
+        errorBuilder:(_,__,___)=>widget.fallback);
+    });
+  }
+  @override Widget build(BuildContext context) {
+    if (webUri(widget.image) == null) return _details();
+    return Image.network(widget.image,fit:BoxFit.cover,
+      headers:const {'User-Agent':'AVOOZA-Player/4.4','Accept':'image/*'},
+      errorBuilder:(_,__,___)=>_details());
+  }
+}
+
 class PosterCard extends StatelessWidget {
   final String title;
   final String image;
   final String rating;
   final IconData icon;
   final VoidCallback onTap;
+  final Future<String> Function()? loadImage;
 
   const PosterCard({
     super.key,
@@ -2173,6 +2352,7 @@ class PosterCard extends StatelessWidget {
     required this.rating,
     required this.icon,
     required this.onTap,
+    this.loadImage,
   });
 
   @override
@@ -2189,14 +2369,8 @@ class PosterCard extends StatelessWidget {
               child: Container(
                 width: double.infinity,
                 color: Colors.white.withOpacity(.06),
-                child: webUri(image) != null
-                    ? Image.network(
-                        image,
-                        fit: BoxFit.cover,
-                        headers: const {'User-Agent':'AVOOZA-Player/4.3','Accept':'image/*'},
-                        errorBuilder: (_, __, ___) => PosterPlaceholder(title:title, icon:icon),
-                      )
-                    : PosterPlaceholder(title:title, icon:icon),
+                child: ProviderArtworkImage(image:image,loadImage:loadImage,
+                  fallback:PosterPlaceholder(title:title, icon:icon)),
               ),
             ),
           ),
@@ -3066,7 +3240,7 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       await SourceStore.put('m3u_url', selected);
       await SourceStore.clearXtream();
-      PlaylistCache.clear();
+      PlaylistCache.clear(); XtreamService.clearArtworkCache();
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(t(lang, 'failed'))));
@@ -3162,7 +3336,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 await SourceStore.put('xtream_username', u);
                 await SourceStore.put('xtream_password', pw);
                 await SourceStore.remove('m3u_url');
-                PlaylistCache.clear();
+                PlaylistCache.clear(); XtreamService.clearArtworkCache();
 
                 if (!mounted) return;
                 Navigator.pop(context);
@@ -3250,7 +3424,7 @@ class _SettingsPageState extends State<SettingsPage> {
               title: Text(t(lang, 'removeM3u')),
               onTap: () async {
                 await SourceStore.remove('m3u_url');
-                PlaylistCache.clear();
+                PlaylistCache.clear(); XtreamService.clearArtworkCache();
               },
             ),
             const SizedBox(height: 10),
@@ -3283,7 +3457,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 4.2 • PRO'),
+              subtitle: const Text('Version 4.4 • PRO'),
             ),
           ],
         ),

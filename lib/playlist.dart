@@ -18,7 +18,13 @@ Uri? webUri(String input) {
 /// Resolve only artwork advertised by the user's source, including relative URLs.
 String artworkUrl(Uri base, Iterable<Object?> values) {
   for (final value in values) {
-    final raw = value?.toString().trim() ?? '';
+    if (value is List) {
+      final candidate = artworkUrl(base, value);
+      if (candidate.isNotEmpty) return candidate;
+      continue;
+    }
+    if (value is! String) continue;
+    final raw = value.trim();
     if (raw.isEmpty || ['null','none','n/a','0','-'].contains(raw.toLowerCase())) continue;
     final parsed = Uri.tryParse(raw);
     if (parsed == null) continue;

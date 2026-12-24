@@ -1,7 +1,7 @@
 name: avooza_player
 description: AVOOZA Player - authorized personal media playlists.
 publish_to: 'none'
-version: 4.3.0+43
+version: 4.4.0+44
 environment:
   sdk: '>=3.11.0 <4.0.0'
   flutter: '>=3.41.0'
