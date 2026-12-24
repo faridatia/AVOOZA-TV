@@ -23,30 +23,18 @@
 للروابط HTTP القديمة يمكن تفعيل android:usesCleartextTraffic="true" داخل application.
 HTTP يرسل البيانات بلا تشفير؛ استخدم HTTPS متى أمكن. لا يتم تعطيل التحقق من الشهادات.
 
-## Pro و7 أيام Free
+## AVOOZA PRO 4.6 — Android
+- Free trial: 15 days for eligible Google Play customers who explicitly accept the annual subscription offer. The trial automatically renews at the store-confirmed annual price unless cancelled. This is not a standalone no-payment-method trial.
+- Annual: target EUR 5/year in Belgium, recurring until cancelled.
+- Lifetime: target EUR 10 once, non-consumable, no recurring charge. This unlocks the player itself, not any content or playlist.
+- Debug preview: Settings → AVOOZA PRO shows all three options without purchase; production always requires the verified pro entitlement. No local trial clock or fake activation.
 
-اختيار التصميم: تجربة مجانية رسمية لمدة أسبوع لمن يستوفي شروط المتجر، تبدأ عندما يوافق
-على عرض الاشتراك داخل المتجر، ثم تجديد سنوي بمبلغ مستهدف 12 يورو، إلا إذا ألغى التجديد.
-لا توجد نافذة دفع وهمية أو تاريخ محلي يفتح Pro. السعر النهائي وشروط الأهلية من المتجر.
-
-### التفعيل الحقيقي (لم يُنفذ بعد)
-- Google Play Console: أنشئ اشتراكاً سنوياً auto-renewing باسم avooza_pro_annual،
-  واضبط السعر الأساسي على 12 EUR في بلجيكا حسب ما يسمح به المتجر، وعرض 7 أيام Free Trial
-  للمستخدمين الجدد المؤهلين، مع ضبط الأسعار المحلية.
-- RevenueCat: أنشئ مشروعاً وأضف تطبيق Android بنفس package ID الفعلي،
-  اربط Google Play باستخدام الخطوات الرسمية، واستورد الاشتراك وألحقه بـ entitlement اسمه pro.
-  أنشئ Offering حالي يحتوي Annual package ($rc_annual) مربوط بهذا الاشتراك.
-- استخدم المفتاح العام Android من RevenueCat فقط (ليس مفتاحاً سرياً)، مثال:
-  flutter run --dart-define=RC_ANDROID_KEY=YOUR_PUBLIC_ANDROID_KEY
-- ابن APK/AAB للاختبار عبر مسار الاختبارات في Play Console باستخدام مفتاح التوقيع الخاص بك:
-  flutter build appbundle --release --dart-define=RC_ANDROID_KEY=YOUR_PUBLIC_ANDROID_KEY
-- لا تنشر قبل اختبار: اشتراك جديد مؤهل، مستخدم غير مؤهل، إلغاء الدفع، انقطاع الشبكة،
-  انتهاء التجربة، تجديد، إلغاء، استعادة المشتريات، وإدارة الاشتراك من Settings.
-- أضف روابط سياسة الخصوصية وشروط الاستخدام الفعلية وبيانات الدعم، وأكمل
-  متطلبات متجر Google Play قبل النشر. لا توجد حسابات RevenueCat أو Play مرتبطة في هذه النسخة.
-- بالنسبة إلى iOS: أنشئ iOS platform على Mac، اربط App Store Connect وRevenueCat بنفس
-  entitlement، استخدم RC_IOS_KEY وفعّل In-App Purchase، واختبر الحماية وشروط الشبكة.
-  لم يتم تجهيز ملفات iOS الأصلية في هذا المثبّت.
+### Store configuration still required (not deployed)
+1. Google Play Console: configure annual auto-renewing subscription avooza_pro_annual with yearly base plan priced at EUR 5 in Belgium. Create a 15-day free-trial offer, Google Play new-customer eligibility, with no additional introductory phase. The store determines eligibility and actual prices. Set up a non-consumable one-time product avooza_pro_lifetime at EUR 10.
+2. RevenueCat: import both products under entitlement pro and add packages $rc_annual and $rc_lifetime to the current Offering. Set RC_ANDROID_KEY to the public SDK key, never a secret. The app chooses an eligible 15-day annual offer or the annual base plan explicitly. Actual prices come from the store.
+3. Build a signed release via Play Console testing, using original application ID and signing key. Test trial eligibility/expiry, renewal, cancellation, refund, restore after reinstall, annual and lifetime, and the settings management link. A user who accepts an annual trial can cancel before the paid period and choose lifetime once that access expires. The app does not cancel subscriptions automatically.
+4. For iOS: configure the products and App Store-specific trial eligibility separately; the Android 15-day offer is not promised on iOS. Use RC_IOS_KEY. No iOS release built here.
+5. Before publication complete privacy/terms, store disclosure and support links. A truly standalone 15-day trial with no subscription acceptance would require a durable authenticated account/entitlement service; do not emulate it with a resettable local timer.
 
 ## التحسينات والفحوص
 
@@ -56,8 +44,7 @@ HTTP يرسل البيانات بلا تشفير؛ استخدم HTTPS متى أ�
 - بيانات الحساب: تخزين آمن وترحيل من SharedPreferences. اختيار مصدر واحد نشط.
 - تشغيل مباشر: محاولة TS ثم HLS عند فشل التهيئة، إعادة محاولة، تحكم بالشاشة.
 - VOD: شريط تقديم/ترجيع وإعادة المحاولة.
-- واجهة الاشتراك: أربع لغات (العربية، الإنجليزية، الفرنسية، الهولندية)؛ المشغل يحتفظ
-  بلغاته السابقة. السعر يعرض من المتجر. التجربة ليست سبعة أيام مستقلة بدون تأكيد اشتراك.
+- واجهة الاشتراك: أربع لغات؛ السعر يعرض من المتجر عند تفعيله.
 - لا يمكن إصلاح شهادة HTTPS معطلة عند المزود من داخل التطبيق دون تقليل الحماية؛
   إذا فشل تشغيل رابط HTTPS تحقق من اسم النطاق، الشهادة، والخادم، ولا تحذف S تلقائياً.
 - صيغ الفيديو تتبع دعم video_player ونظام الجهاز؛ لا يمكن ضمان كل ترميز، ولا كل مزود.

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:purchases_flutter/purchases_flutter.dart';
+import 'startup.dart' show BrandBackground, BrandMark, setupText;
 
 /// Access comes from store-verified entitlement, not a local date or flag.
 class ProGate extends StatefulWidget {
@@ -20,10 +21,10 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
   static const preview = kDebugMode && bool.fromEnvironment('AVOOZA_PREVIEW');
   bool configured = false, active = false, busy = true;
   String? error;
-  Package? annual;
+  Package? annual, lifetime;
+  SubscriptionOption? annualBase, trialOption;
+  bool get android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   Timer? refreshTimer;
-  String msg(String en, String ar, String fr, String nl) =>
-      {'ar': ar, 'fr': fr, 'nl': nl}[widget.lang] ?? en;
 
   @override
   void initState() {
@@ -50,9 +51,26 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
       }
       onCustomer(await Purchases.getCustomerInfo());
       final offerings = await Purchases.getOfferings();
-      if (mounted) setState(() => annual = offerings.current?.annual);
+      if (mounted) setState(() {
+        annual = offerings.current?.annual;
+        lifetime = offerings.current?.lifetime;
+        annualBase = null;
+        trialOption = null;
+        if (android) {
+          for (final option in annual?.storeProduct.subscriptionOptions ?? <SubscriptionOption>[]) {
+            if (option.isBasePlan && !option.isPrepaid && option.billingPeriod?.iso8601 == 'P1Y') {
+              annualBase = option;
+            }
+            if (!option.isPrepaid && option.billingPeriod?.iso8601 == 'P1Y' &&
+                option.freePhase?.billingPeriod?.iso8601 == 'P15D' &&
+                option.freePhase?.billingCycleCount == 1 && option.introPhase == null) {
+              trialOption ??= option;
+            }
+          }
+        }
+      });
     } catch (_) {
-      if (mounted) setState(() => error = 'unavailable');
+      if (mounted) setState(() { error = 'unavailable'; annual = null; lifetime = null; annualBase = null; trialOption = null; });
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -67,14 +85,16 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
   Future<void> refresh() async {
     try { onCustomer(await Purchases.getCustomerInfo()); } catch (_) {}
   }
-  Future<void> transact({required bool restore}) async {
-    if (!configured || busy || (!restore && annual == null)) return;
+  Future<void> transact({bool restore = false, Package? package, SubscriptionOption? option}) async {
+    if (!configured || busy || (!restore && package == null && option == null)) return;
     setState(() { busy = true; error = null; });
     try {
       if (restore) {
         onCustomer(await Purchases.restorePurchases());
       } else {
-        final result = await Purchases.purchase(PurchaseParams.package(annual!));
+        final result = await Purchases.purchase(option != null
+          ? PurchaseParams.subscriptionOption(option)
+          : PurchaseParams.package(package!));
         onCustomer(result.customerInfo);
       }
       if (mounted && !active) setState(() => error = 'inactive');
@@ -99,71 +119,124 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (preview || active) return widget.child;
-    final price = annual?.storeProduct.priceString;
+    return PlanPage(
+      lang: widget.lang,
+      onLangChanged: widget.onLangChanged,
+      annualPrice: annual?.storeProduct.priceString,
+      lifetimePrice: lifetime?.storeProduct.priceString,
+      trialAvailable: trialOption != null,
+      busy: busy,
+      error: error,
+      onTrial: trialOption == null ? null : () => transact(option: trialOption),
+      onAnnual: annual == null || (android && annualBase == null) ? null :
+        () => android ? transact(option: annualBase) : transact(package: annual),
+      onLifetime: lifetime == null ? null : () => transact(package: lifetime),
+      onRestore: configured ? () => transact(restore: true) : null,
+      onRefresh: setup,
+    );
+  }
+}
+
+/// Shared storefront and explicitly non-purchasable preview.
+class PlanPage extends StatelessWidget {
+  final String lang;
+  final String? annualPrice, lifetimePrice, error;
+  final bool trialAvailable, busy, demo;
+  final VoidCallback? onTrial, onAnnual, onLifetime, onRestore, onRefresh;
+  final ValueChanged<String>? onLangChanged;
+  const PlanPage({super.key, required this.lang, this.annualPrice, this.lifetimePrice,
+    this.error, this.trialAvailable = false, this.busy = false, this.demo = false,
+    this.onTrial, this.onAnnual, this.onLifetime, this.onRestore, this.onRefresh,
+    this.onLangChanged});
+
+  String msg(String en, String ar, String fr, String nl) => setupText(lang,en,ar,fr,nl);
+
+  Widget plan({required IconData icon, required String title, required String price,
+      required String description, required Color color, required String action,
+      required VoidCallback? callback}) => Card(
+    color: const Color(0xFF15192F),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20),
+      side: BorderSide(color: color.withValues(alpha:.45))),
+    child: Padding(padding: const EdgeInsets.all(17), child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Icon(icon,color:color,size:30),
+          const SizedBox(width:12),
+          Expanded(child: Text(title,style:const TextStyle(fontWeight:FontWeight.w800,fontSize:18))),
+        ]),
+        const SizedBox(height:12),
+        Text(price,style:TextStyle(color:color,fontSize:26,fontWeight:FontWeight.w900)),
+        const SizedBox(height:7),
+        Text(description,style:const TextStyle(color:Colors.white70)),
+        const SizedBox(height:14),
+        FilledButton(onPressed: busy || demo ? null : callback,child:Text(action)),
+      ],
+    )),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final year = msg('year','سنة','an','jaar');
+    final annual = annualPrice == null
+      ? msg('Target: €5 / year','السعر المستهدف: 5€ / سنة','Prix prévu : 5 € / an','Beoogd: €5 / jaar')
+      : '$annualPrice / $year';
+    final life = lifetimePrice ?? msg('Target: €10','السعر المستهدف: 10€','Prix prévu : 10 €','Beoogd: €10');
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(28),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Wrap(alignment: WrapAlignment.center, children: [
-                    for (final entry in const {'en':'English','ar':'العربية','fr':'Français','nl':'Nederlands'}.entries)
-                      TextButton(onPressed: () => widget.onLangChanged(entry.key), child: Text(entry.value)),
-                  ]),
-                  const Icon(Icons.workspace_premium_rounded, size: 72,
-                      color: Color(0xFFFFCF78)),
-                  const SizedBox(height: 16),
-                  const Text('AVOOZA PRO', textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 32, fontWeight: FontWeight.w900)),
-                  const SizedBox(height: 12),
-                  Text(msg('7-day free trial for eligible new subscribers',
-                    'تجربة مجانية 7 أيام للمشتركين الجدد المؤهلين',
-                    '7 jours offerts aux nouveaux abonnés éligibles',
-                    '7 dagen gratis voor in aanmerking komende nieuwe abonnees'),
-                    textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  Text(price == null ? msg('Target: €12 / year', 'السعر المستهدف: 12€ / سنة',
-                      'Prix prévu : 12 € / an', 'Beoogde prijs: €12 / jaar')
-                    : price + ' / ' + msg('year','سنة','an','jaar'),
-                    textAlign: TextAlign.center, style: const TextStyle(fontSize: 24)),
-                  const SizedBox(height: 24),
-                  Text(msg('Live TV • Movies • Series • Radio',
-                    'قنوات مباشرة • أفلام • مسلسلات • راديو',
-                    'TV en direct • Films • Séries • Radio',
-                    'Live-tv • Films • Series • Radio'), textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  Text(msg(
-                    'Use your own authorized playlists. Renews annually unless cancelled. The store confirms actual price, free-trial eligibility and renewal terms before payment.',
-                    'استعمل قوائمك المرخصة. يتجدد الاشتراك سنوياً ما لم تلغه. يؤكد المتجر السعر الفعلي وأهلية التجربة وشروط التجديد قبل الدفع.',
-                    'Utilisez vos propres listes autorisées. Renouvellement annuel sauf annulation. Le magasin confirme le prix et votre éligibilité avant paiement.',
-                    'Gebruik eigen toegestane afspeellijsten. Jaarlijkse verlenging tenzij geannuleerd. De winkel bevestigt prijs en proefperiode vóór betaling.')),
-                  const SizedBox(height: 24),
-                  if (busy) const Center(child: CircularProgressIndicator()),
-                  if (!busy && error != null)
-                    Text(error == 'inactive'
-                      ? msg('No active subscription found.', 'لا يوجد اشتراك نشط.', 'Aucun abonnement actif.', 'Geen actief abonnement.')
-                      : msg('Store unavailable. Check configuration and connection.',
-                        'المتجر غير متاح. تحقق من الإعدادات والاتصال.',
-                        'Magasin indisponible. Vérifiez la configuration et la connexion.',
-                        'Winkel niet beschikbaar. Controleer configuratie en verbinding.')),
-                  FilledButton(
-                    onPressed: busy || annual == null ? null : () => transact(restore: false),
-                    child: Text(msg('View offer & subscribe','عرض العرض والاشتراك','Voir l’offre et s’abonner','Bekijk aanbod en abonneer'))),
-                  TextButton(
-                    onPressed: configured && !busy ? () => transact(restore: true) : null,
-                    child: Text(msg('Restore purchases','استعادة الاشتراك','Restaurer les achats','Aankopen herstellen'))),
-                  TextButton(onPressed: busy ? null : setup,
-                    child: Text(msg('Refresh','تحديث','Actualiser','Vernieuwen'))),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+      appBar: demo ? AppBar(title:const Text('AVOOZA PRO')) : null,
+      body: BrandBackground(child: SafeArea(child: Center(child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth:510),
+        child: ListView(shrinkWrap:true,padding:const EdgeInsets.all(20),children:[
+          if(onLangChanged != null) Wrap(alignment:WrapAlignment.center,children:[
+            for(final e in const {'en':'English','ar':'العربية','fr':'Français','nl':'Nederlands'}.entries)
+              TextButton(onPressed:()=>onLangChanged!(e.key),child:Text(e.value)),
+          ]),
+          const Center(child:BrandMark(size:84)),
+          const SizedBox(height:10),
+          const Text('AVOOZA PRO',textAlign:TextAlign.center,
+            style:TextStyle(fontSize:29,fontWeight:FontWeight.w900,letterSpacing:1)),
+          const SizedBox(height:8),
+          Text(msg('Live TV • Movies • Series • Radio','قنوات مباشرة • أفلام • مسلسلات • راديو',
+            'TV en direct • Films • Séries • Radio','Live-tv • Films • Series • Radio'),textAlign:TextAlign.center),
+          if(demo) Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Text(
+            msg('Preview only — purchases disabled','معاينة فقط — الدفع غير متاح',
+              'Aperçu uniquement — achats désactivés','Alleen voorbeeld — aankopen uitgeschakeld'),
+            textAlign:TextAlign.center,style:const TextStyle(color:Color(0xFF22E4D6)))),
+          const SizedBox(height:12),
+          if(trialAvailable || demo) plan(icon:Icons.timer_outlined,
+            title:msg('Free trial','التجربة المجانية','Essai gratuit','Gratis proberen'),
+            price:msg('15 days free','15 يوماً مجاناً','15 jours gratuits','15 dagen gratis'),
+            description:msg('For eligible Android users. Confirm the annual offer in Google Play. After the trial, $annual unless cancelled.',
+              'للمستخدمين المؤهلين على أندرويد. أكد العرض السنوي في Google Play. بعد التجربة: $annual ما لم تلغ الاشتراك.',
+              'Pour les utilisateurs Android éligibles. Confirmez l’offre sur Google Play. Après l’essai : $annual sauf annulation.',
+              'Voor in aanmerking komende Android-gebruikers. Bevestig het jaarabonnement in Google Play. Daarna: $annual tenzij geannuleerd.'),
+            color:const Color(0xFF25E2D6),action:msg('Start trial','ابدأ التجربة','Commencer l’essai','Start proefperiode'),callback:onTrial),
+          plan(icon:Icons.calendar_month_rounded,
+            title:msg('Annual','الاشتراك السنوي','Annuel','Jaarlijks'),price:annual,
+            description:msg('Renews yearly unless cancelled.','يتجدد سنوياً ما لم يتم إلغاؤه.',
+              'Se renouvelle chaque année sauf annulation.','Jaarlijkse verlenging tenzij geannuleerd.'),
+            color:const Color(0xFFB7A2FF),action:msg('Subscribe','اشترك','S’abonner','Abonneren'),callback:onAnnual),
+          plan(icon:Icons.all_inclusive_rounded,
+            title:msg('Lifetime','مدى الحياة','À vie','Levenslang'),price:life,
+            description:msg('One purchase. No recurring payment.','دفعة واحدة، دون تجديد.',
+              'Un seul achat, sans renouvellement.','Eenmalige aankoop, geen verlenging.'),
+            color:const Color(0xFFFFCF78),action:msg('Buy lifetime','شراء مدى الحياة','Acheter à vie','Levenslang kopen'),callback:onLifetime),
+          const SizedBox(height:12),
+          Text(msg('The store confirms the final price and offers before payment. Only your own authorized playlists are supported; no channels are included.',
+            'يؤكد المتجر السعر النهائي والعروض قبل الدفع. استخدم قوائمك المرخصة فقط؛ لا يتضمن الاشتراك أي قنوات.',
+            'Le magasin confirme le prix final et les offres avant paiement. Utilisez vos listes autorisées ; aucune chaîne incluse.',
+            'De winkel bevestigt prijs en aanbiedingen vóór betaling. Gebruik eigen toegestane lijsten; geen zenders inbegrepen.'),
+            style:const TextStyle(color:Colors.white70)),
+          if(busy) const Center(child:Padding(padding:EdgeInsets.all(16),child:CircularProgressIndicator())),
+          if(!busy && error != null) Text(error=='inactive'
+            ? msg('No active purchase found.','لا توجد عملية شراء نشطة.','Aucun achat actif.','Geen actieve aankoop gevonden.')
+            : msg('Store unavailable. Check configuration and connection.','المتجر غير متاح. تحقق من الإعدادات والاتصال.',
+              'Magasin indisponible. Vérifiez la configuration et la connexion.','Winkel niet beschikbaar. Controleer configuratie en verbinding.')),
+          if(!demo) ...[
+            TextButton(onPressed:busy?null:onRestore,child:Text(msg('Restore purchases','استعادة المشتريات','Restaurer les achats','Aankopen herstellen'))),
+            TextButton(onPressed:busy?null:onRefresh,child:Text(msg('Refresh','تحديث','Actualiser','Vernieuwen'))),
+          ],
+        ]),
+      )))),
     );
   }
 }

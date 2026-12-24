@@ -3443,6 +3443,10 @@ class _SettingsPageState extends State<SettingsPage> {
               title: const Text('AVOOZA PRO'),
               subtitle: Text(lang == 'ar' ? 'إدارة الاشتراك' : lang == 'fr' ? 'Gérer l’abonnement' : lang == 'nl' ? 'Abonnement beheren' : 'Manage subscription'),
               onTap: () async {
+                if (kDebugMode && const bool.fromEnvironment('AVOOZA_PREVIEW')) {
+                  await Navigator.push(context, MaterialPageRoute(builder: (_) => PlanPage(lang: lang, demo: true)));
+                  return;
+                }
                 final uri = Uri.parse(defaultTargetPlatform == TargetPlatform.iOS
                     ? 'https://apps.apple.com/account/subscriptions'
                     : 'https://play.google.com/store/account/subscriptions');
@@ -3457,7 +3461,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 4.5 • PRO'),
+              subtitle: const Text('Version 4.6 • PRO'),
             ),
           ],
         ),
