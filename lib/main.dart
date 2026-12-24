@@ -3461,7 +3461,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 4.6 • PRO'),
+              subtitle: const Text('Version 4.7 • PRO'),
             ),
           ],
         ),

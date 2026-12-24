@@ -23,18 +23,21 @@
 للروابط HTTP القديمة يمكن تفعيل android:usesCleartextTraffic="true" داخل application.
 HTTP يرسل البيانات بلا تشفير؛ استخدم HTTPS متى أمكن. لا يتم تعطيل التحقق من الشهادات.
 
-## AVOOZA PRO 4.6 — Android
-- Free trial: 15 days for eligible Google Play customers who explicitly accept the annual subscription offer. The trial automatically renews at the store-confirmed annual price unless cancelled. This is not a standalone no-payment-method trial.
-- Annual: target EUR 5/year in Belgium, recurring until cancelled.
-- Lifetime: target EUR 10 once, non-consumable, no recurring charge. This unlocks the player itself, not any content or playlist.
-- Debug preview: Settings → AVOOZA PRO shows all three options without purchase; production always requires the verified pro entitlement. No local trial clock or fake activation.
+## AVOOZA PRO 4.7 — independent trial (Android)
+- 15 days without card, subscription or automatic charge: user explicitly starts the trial, server records the first activation. The client never grants a fresh trial based on local clock or storage.
+- Annual: target EUR 5/year in Belgium, recurring only after an explicit store purchase.
+- Lifetime: target EUR 10 once, non-consumable, no recurring charge. Neither purchase includes media or playlists.
+- Debug preview: Settings → AVOOZA PRO shows all three options without purchase. Production relies on verified store entitlement or a short online trial lease.
+- Android 8+ app-specific device ID is hashed on the device; server persists only HMAC of that hash and first activation time. Normal reinstall with same signing key/user/device does not ordinarily change the Android identifier; factory reset, profile or signing-key changes can change it. This does not constitute device attestation. Do not claim perfect abuse prevention.
+- Consent before sending trial ID; app checks periodically and requires a valid TLS endpoint. An offline trial lease lasts no more than five minutes; paid entitlement is separate.
+- Keep the trial server development-only until a real device/account proof flow is integrated. Store configuration and HTTPS deployment are still required. No payment or service has been activated.
 
-### Store configuration still required (not deployed)
-1. Google Play Console: configure annual auto-renewing subscription avooza_pro_annual with yearly base plan priced at EUR 5 in Belgium. Create a 15-day free-trial offer, Google Play new-customer eligibility, with no additional introductory phase. The store determines eligibility and actual prices. Set up a non-consumable one-time product avooza_pro_lifetime at EUR 10.
-2. RevenueCat: import both products under entitlement pro and add packages $rc_annual and $rc_lifetime to the current Offering. Set RC_ANDROID_KEY to the public SDK key, never a secret. The app chooses an eligible 15-day annual offer or the annual base plan explicitly. Actual prices come from the store.
-3. Build a signed release via Play Console testing, using original application ID and signing key. Test trial eligibility/expiry, renewal, cancellation, refund, restore after reinstall, annual and lifetime, and the settings management link. A user who accepts an annual trial can cancel before the paid period and choose lifetime once that access expires. The app does not cancel subscriptions automatically.
-4. For iOS: configure the products and App Store-specific trial eligibility separately; the Android 15-day offer is not promised on iOS. Use RC_IOS_KEY. No iOS release built here.
-5. Before publication complete privacy/terms, store disclosure and support links. A truly standalone 15-day trial with no subscription acceptance would require a durable authenticated account/entitlement service; do not emulate it with a resettable local timer.
+### Store configuration still required
+1. Google Play: configure annual auto-renewing subscription avooza_pro_annual with yearly base plan priced at EUR 5 in Belgium. Remove the earlier planned free-trial offer; the independent trial does not enroll anyone in billing. Configure non-consumable one-time product avooza_pro_lifetime at EUR 10.
+2. RevenueCat: import both products under entitlement pro and add packages $rc_annual and $rc_lifetime to the current Offering. Set RC_ANDROID_KEY to the public SDK key, never a secret. Actual prices come from the store.
+3. Build a signed release via Play Console testing, using original application ID and signing key. Test trial expiry, reinstall, renewal, cancellation, refund, restore, annual and lifetime, and the settings management link.
+4. For manual Android builds, copy android-support/MainActivity.kt into the generated Android project's correct Kotlin package (adapt only the package declaration to the original app ID). Preserve the app ID and signing key; CI applies it automatically. iOS independent trial is not implemented.
+5. Before publication complete privacy/terms, support links, production attestation, persistent database backups and security review. See pairing-server/README.md.
 
 ## التحسينات والفحوص
 

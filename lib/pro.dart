@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:math' show min;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:purchases_flutter/purchases_flutter.dart';
 import 'startup.dart' show BrandBackground, BrandMark, setupText;
+import 'pairing.dart' show PairingApi;
+import 'trial.dart';
 
-/// Access comes from store-verified entitlement, not a local date or flag.
+/// Access comes from the store or a short server-issued trial lease, never a local date.
 class ProGate extends StatefulWidget {
   final Widget child;
   final String lang;
@@ -22,7 +25,12 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
   bool configured = false, active = false, busy = true;
   String? error;
   Package? annual, lifetime;
-  SubscriptionOption? annualBase, trialOption;
+  SubscriptionOption? annualBase;
+  TrialApi? trialApi;
+  bool trialActive = false, trialBusy = false, trialExpired = false, trialError = false;
+  Timer? leaseTimer;
+  Stopwatch? leaseClock;
+  int leaseSeconds = 0;
   bool get android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   Timer? refreshTimer;
 
@@ -31,8 +39,16 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
     super.initState();
     if (preview) return;
     WidgetsBinding.instance.addObserver(this);
+    final origin = PairingApi.origin;
+    if (android && origin != null) {
+      trialApi = TrialApi(origin);
+      loadTrial();
+    }
     setup();
-    refreshTimer = Timer.periodic(const Duration(minutes: 5), (_) { if (configured && !busy) refresh(); });
+    refreshTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (configured && !busy) refresh();
+      if (!active && !trialBusy) loadTrial();
+    });
   }
   Future<void> setup() async {
     if (busy && configured) return;
@@ -55,32 +71,63 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
         annual = offerings.current?.annual;
         lifetime = offerings.current?.lifetime;
         annualBase = null;
-        trialOption = null;
         if (android) {
           for (final option in annual?.storeProduct.subscriptionOptions ?? <SubscriptionOption>[]) {
             if (option.isBasePlan && !option.isPrepaid && option.billingPeriod?.iso8601 == 'P1Y') {
               annualBase = option;
             }
-            if (!option.isPrepaid && option.billingPeriod?.iso8601 == 'P1Y' &&
-                option.freePhase?.billingPeriod?.iso8601 == 'P15D' &&
-                option.freePhase?.billingCycleCount == 1 && option.introPhase == null) {
-              trialOption ??= option;
-            }
           }
         }
       });
     } catch (_) {
-      if (mounted) setState(() { error = 'unavailable'; annual = null; lifetime = null; annualBase = null; trialOption = null; });
+      if (mounted) setState(() { error = 'unavailable'; annual = null; lifetime = null; annualBase = null; });
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
+  Future<void> loadTrial({bool start = false}) async {
+    final api = trialApi;
+    if (api == null || trialBusy || active) return;
+    setState(() {trialBusy = true; trialError = false;});
+    try {
+      final status = await api.check(start:start);
+      if (!mounted) return;
+      leaseTimer?.cancel();
+      leaseSeconds = min(status.remainingSeconds,300);
+      leaseClock = Stopwatch()..start();
+      setState(() {
+        trialActive = status.active;
+        trialExpired = status.status == 'expired';
+      });
+      if (status.active) {
+        leaseTimer = Timer(Duration(seconds:leaseSeconds), () {
+          if (!mounted) return;
+          setState(() {
+            trialActive = false;
+            if (status.remainingSeconds <= leaseSeconds) trialExpired = true;
+          });
+          loadTrial();
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => trialError = true);
+    } finally {
+      if (mounted) setState(() => trialBusy = false);
+    }
+  }
+
   void onCustomer(CustomerInfo info) {
     if (mounted) setState(() => active = info.entitlements.active.containsKey('pro'));
   }
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && configured && !busy) refresh();
+    if (state == AppLifecycleState.resumed) {
+      if (trialActive && (leaseClock?.elapsed.inSeconds ?? leaseSeconds) >= leaseSeconds) {
+        setState(() => trialActive = false);
+      }
+      if (configured && !busy) refresh();
+      if (!active && !trialBusy) loadTrial();
+    }
   }
   Future<void> refresh() async {
     try { onCustomer(await Purchases.getCustomerInfo()); } catch (_) {}
@@ -112,27 +159,31 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
   @override
   void dispose() {
     refreshTimer?.cancel();
+    leaseTimer?.cancel();
+    trialApi?.close();
     WidgetsBinding.instance.removeObserver(this);
     if (configured) Purchases.removeCustomerInfoUpdateListener(onCustomer);
     super.dispose();
   }
   @override
   Widget build(BuildContext context) {
-    if (preview || active) return widget.child;
+    if (preview || active || trialActive) return widget.child;
     return PlanPage(
       lang: widget.lang,
       onLangChanged: widget.onLangChanged,
       annualPrice: annual?.storeProduct.priceString,
       lifetimePrice: lifetime?.storeProduct.priceString,
-      trialAvailable: trialOption != null,
-      busy: busy,
+      trialAvailable: trialApi != null && !trialExpired,
+      trialExpired: trialExpired,
+      trialError: trialError,
+      busy: busy || trialBusy,
       error: error,
-      onTrial: trialOption == null ? null : () => transact(option: trialOption),
+      onTrial: trialApi == null || trialExpired ? null : () => loadTrial(start:true),
       onAnnual: annual == null || (android && annualBase == null) ? null :
         () => android ? transact(option: annualBase) : transact(package: annual),
       onLifetime: lifetime == null ? null : () => transact(package: lifetime),
       onRestore: configured ? () => transact(restore: true) : null,
-      onRefresh: setup,
+      onRefresh: () {setup();loadTrial();},
     );
   }
 }
@@ -141,11 +192,12 @@ class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
 class PlanPage extends StatelessWidget {
   final String lang;
   final String? annualPrice, lifetimePrice, error;
-  final bool trialAvailable, busy, demo;
+  final bool trialAvailable, busy, demo, trialExpired, trialError;
   final VoidCallback? onTrial, onAnnual, onLifetime, onRestore, onRefresh;
   final ValueChanged<String>? onLangChanged;
   const PlanPage({super.key, required this.lang, this.annualPrice, this.lifetimePrice,
     this.error, this.trialAvailable = false, this.busy = false, this.demo = false,
+    this.trialExpired = false, this.trialError = false,
     this.onTrial, this.onAnnual, this.onLifetime, this.onRestore, this.onRefresh,
     this.onLangChanged});
 
@@ -205,11 +257,23 @@ class PlanPage extends StatelessWidget {
           if(trialAvailable || demo) plan(icon:Icons.timer_outlined,
             title:msg('Free trial','التجربة المجانية','Essai gratuit','Gratis proberen'),
             price:msg('15 days free','15 يوماً مجاناً','15 jours gratuits','15 dagen gratis'),
-            description:msg('For eligible Android users. Confirm the annual offer in Google Play. After the trial, $annual unless cancelled.',
-              'للمستخدمين المؤهلين على أندرويد. أكد العرض السنوي في Google Play. بعد التجربة: $annual ما لم تلغ الاشتراك.',
-              'Pour les utilisateurs Android éligibles. Confirmez l’offre sur Google Play. Après l’essai : $annual sauf annulation.',
-              'Voor in aanmerking komende Android-gebruikers. Bevestig het jaarabonnement in Google Play. Daarna: $annual tenzij geannuleerd.'),
+            description:msg('No card or subscription required. After 15 days, choose whether to buy. Your app-specific device ID is hashed and checked by AVOOZA to prevent repeated trials.',
+              'لا بطاقة ولا اشتراك مسبق. بعد 15 يوماً اختر الشراء إن أردت. يتحقق AVOOZA من معرّف جهاز خاص بالتطبيق ومشفّر بالتجزئة لمنع تكرار التجربة.',
+              'Sans carte ni abonnement. Après 15 jours, choisissez d’acheter ou non. AVOOZA vérifie un identifiant d’appareil haché propre à l’application.',
+              'Geen kaart of abonnement vereist. Kies na 15 dagen of je wilt kopen. AVOOZA controleert een app-specifieke gehashte apparaat-ID.'),
             color:const Color(0xFF25E2D6),action:msg('Start trial','ابدأ التجربة','Commencer l’essai','Start proefperiode'),callback:onTrial),
+          if(trialExpired) Padding(padding:const EdgeInsets.all(12),child:Text(
+            msg('Your 15-day trial has ended. Choose a plan to continue.',
+              'انتهت تجربتك لمدة 15 يوماً. اختر اشتراكاً للمتابعة.',
+              'Votre essai de 15 jours est terminé. Choisissez une formule.',
+              'Je proefperiode van 15 dagen is voorbij. Kies een abonnement.'),
+            textAlign:TextAlign.center)),
+          if(trialError) Padding(padding:const EdgeInsets.all(12),child:Text(
+            msg('Trial service unavailable. Check your connection and try again.',
+              'خدمة التجربة غير متاحة. تحقق من اتصالك وحاول مجدداً.',
+              'Service d’essai indisponible. Vérifiez la connexion et réessayez.',
+              'Proefservice niet beschikbaar. Controleer je verbinding en probeer opnieuw.'),
+            textAlign:TextAlign.center)),
           plan(icon:Icons.calendar_month_rounded,
             title:msg('Annual','الاشتراك السنوي','Annuel','Jaarlijks'),price:annual,
             description:msg('Renews yearly unless cancelled.','يتجدد سنوياً ما لم يتم إلغاؤه.',

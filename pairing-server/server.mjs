@@ -3,6 +3,8 @@ import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+import { createTrialStore, validTrialDevice } from './trial.mjs';
+
 const sha = value => createHash('sha256').update(value).digest('hex');
 const validCode = value => typeof value === 'string' && /^[0-9]{8}$/.test(value);
 const validDevice = value => typeof value === 'string' && /^[A-Z0-9]{2}(?:-[A-Z0-9]{2}){3}$/.test(value);
@@ -37,7 +39,7 @@ async function body(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, publicOrigin = '', maxSessions = 5000} = {}) {
+export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, publicOrigin = '', maxSessions = 5000, trialStore = null, verifyTrialDevice = null} = {}) {
   const sessions = new Map(), codes = new Map(), rates = new Map();
   const common = {
     'Cache-Control':'no-store', 'Pragma':'no-cache', 'X-Content-Type-Options':'nosniff',
@@ -75,6 +77,17 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
       }
       if (req.method !== 'POST') return json(res, 404, {error:'not_found'});
       if (req.headers.origin && req.headers.origin !== publicOrigin) return json(res, 403, {error:'origin'});
+      if (path === '/v1/trial/start' || path === '/v1/trial/status') {
+        if (!trialStore || !verifyTrialDevice) return json(res,503,{error:'trial_unavailable'});
+        if (limited(req,'trial',60)) return json(res,429,{error:'limited'});
+        const input = await body(req);
+        if (!validTrialDevice(input?.device)) return json(res,400,{error:'invalid_device'});
+        if (limited(req,'trial-device:'+input.device,10)) return json(res,429,{error:'limited'});
+        // Development accepts the device hash only with an explicitly configured verifier.
+        // Production must use a replay-resistant server-verified device/account assertion.
+        if (!await verifyTrialDevice(input, path)) return json(res,403,{error:'unverified_device'});
+        return json(res,200,trialStore.check(input.device,path.endsWith('/start')));
+      }
       if (path === '/v1/pair/start') {
         if (limited(req,'start',20) || sessions.size >= maxSessions) return json(res,429,{error:'limited'});
         const input = await body(req);
@@ -135,5 +148,10 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const port = Number(process.env.PORT ?? 8787);
   const publicOrigin = process.env.PUBLIC_ORIGIN ?? `http://127.0.0.1:${port}`;
-  createPairingServer({publicOrigin}).listen(port,'127.0.0.1',() => console.log(`AVOOZA pairing development server: ${publicOrigin}`));
+  // Explicit local testing mode only: no production attestation is configured.
+  const allowDevTrial = process.env.TRIAL_DEV_ALLOW_UNATTESTED === '1';
+  const trialStore = allowDevTrial ? createTrialStore({path:process.env.TRIAL_DB_PATH,secret:process.env.TRIAL_HASH_KEY}) : null;
+  const server = createPairingServer({publicOrigin,trialStore,verifyTrialDevice:allowDevTrial ? async () => true : null});
+  server.on('close',()=>trialStore?.close());
+  server.listen(port,'127.0.0.1',() => console.log(`AVOOZA pairing development server: ${publicOrigin}`));
 }
