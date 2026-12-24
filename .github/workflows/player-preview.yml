@@ -1,7 +1,7 @@
 name: AVOOZA Player preview
 on:
   push:
-    branches: [avooza-player-4-preview]
+    branches: [avooza-player-welcome]
   workflow_dispatch:
 concurrency:
   group: avooza-player-preview-${{ github.ref }}
@@ -36,9 +36,17 @@ jobs:
               icon = Path('android/app/src/main/res') / ('mipmap-' + density) / 'ic_launcher.png'
               icon.parent.mkdir(parents=True, exist_ok=True)
               icon.write_bytes(base64.b64decode(encoded, validate=True))
+          asset = Path('assets/brand.png')
+          asset.parent.mkdir(parents=True, exist_ok=True)
+          asset.write_bytes(base64.b64decode(icons['xxxhdpi'], validate=True))
+          banner = Path('android/app/src/main/res/drawable-nodpi/tv_banner.png')
+          banner.parent.mkdir(parents=True, exist_ok=True)
+          banner.write_bytes(base64.b64decode((Path(os.environ['GITHUB_WORKSPACE']) / 'branding/tv-banner.b64').read_text().strip(), validate=True))
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text().replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true" android:allowBackup="false"', 1)
           s = s.replace('android:label="avooza_tv"', 'android:label="AVOOZA Player"')
+          s = s.replace('<application ', '<uses-feature android:name="android.software.leanback" android:required="false"/>\\n    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>\\n    <application android:banner="@drawable/tv_banner" ', 1)
+          s = s.replace('</intent-filter>', '</intent-filter>\\n            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>', 1)
           p.write_text(s)
           p = Path('android/app/build.gradle.kts')
           p.write_text(p.read_text().replace('minSdk = flutter.minSdkVersion', 'minSdk = 24'))
@@ -54,5 +62,5 @@ jobs:
         run: flutter build apk --debug --dart-define=AVOOZA_PREVIEW=true
       - uses: actions/upload-artifact@v4
         with:
-          name: AVOOZA-PLAYER-4.0-preview
+          name: AVOOZA-PLAYER-4.1-preview
           path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-debug.apk
