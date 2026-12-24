@@ -1,8 +1,13 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'playlist.dart';
+import 'pro.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -58,7 +63,7 @@ class _AvoozaAppState extends State<AvoozaApp> {
       ),
       builder: (context, child) => Directionality(
         textDirection: lang == 'ar' ? TextDirection.rtl : TextDirection.ltr,
-        child: child!,
+        child: ProGate(lang: lang, onLangChanged: _setLang, child: child!),
       ),
       home: HomeShell(lang: lang, onLangChanged: _setLang),
     );
@@ -395,17 +400,49 @@ String t(String lang, String key) {
   return data[lang]?[key] ?? data['en']![key] ?? key;
 }
 
+class SourceStore {
+  static const _secure = FlutterSecureStorage();
+  static const keys = ['m3u_url', 'xtream_server', 'xtream_username', 'xtream_password'];
+  static Future<String> get(String key) async {
+    final stored = await _secure.read(key: key);
+    if (stored != null) return stored;
+    final prefs = await SharedPreferences.getInstance();
+    final legacy = prefs.getString(key);
+    if (legacy == null) return '';
+    await _secure.write(key: key, value: legacy);
+    await prefs.remove(key);
+    return legacy;
+  }
+  static Future<void> put(String key, String value) async {
+    await _secure.write(key: key, value: value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(key);
+  }
+  static Future<void> remove(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(key);
+    await _secure.delete(key: key);
+  }
+  static Future<void> clearXtream() async {
+    for (final k in keys.skip(1)) { await remove(k); }
+  }
+}
+
 class Channel {
   final String name;
   final String url;
   final String group;
   final String logo;
+  final MediaKind kind;
+  final String? alternateUrl;
 
   const Channel({
     required this.name,
     required this.url,
     required this.group,
     required this.logo,
+    this.kind = MediaKind.live,
+    this.alternateUrl,
   });
 }
 
@@ -507,11 +544,10 @@ class SeriesItem {
 
 class XtreamService {
   static Future<XtreamAccount?> loadAccount() async {
-    final p = await SharedPreferences.getInstance();
-    final server = p.getString('xtream_server') ?? '';
-    final username = p.getString('xtream_username') ?? '';
-    final password = p.getString('xtream_password') ?? '';
-    if (server.isEmpty || username.isEmpty || password.isEmpty) return null;
+    final server = await SourceStore.get('xtream_server');
+    final username = await SourceStore.get('xtream_username');
+    final password = await SourceStore.get('xtream_password');
+    if (webUri(server) == null || username.isEmpty || password.isEmpty) return null;
     return XtreamAccount(
       server: server,
       username: username,
@@ -538,7 +574,7 @@ class XtreamService {
   ) async {
     final data = await getJson(a.api(action));
     if (data is! List) return [];
-    return data.map((e) {
+    return data.whereType<Map>().map((e) {
       final m = Map<String, dynamic>.from(e);
       return CategoryItem(
         m['category_id']?.toString() ?? '',
@@ -559,7 +595,7 @@ class XtreamService {
     );
     if (data is! List) return [];
 
-    return data.map((e) {
+    return data.whereType<Map>().where((e) => (int.tryParse(e['stream_id']?.toString() ?? '') ?? 0) > 0).map((e) {
       final m = Map<String, dynamic>.from(e);
       final id = m['stream_id']?.toString() ?? '';
       return Channel(
@@ -567,6 +603,7 @@ class XtreamService {
         url: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.ts',
         group: m['category_id']?.toString() ?? '',
         logo: m['stream_icon']?.toString() ?? '',
+        alternateUrl: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.m3u8',
       );
     }).where((e) => e.url.isNotEmpty).toList();
   }
@@ -583,8 +620,8 @@ class XtreamService {
     );
     if (data is! List) return [];
     return data
-        .map((e) => MovieItem.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
+        .whereType<Map>().map((e) => MovieItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((e) => e.id > 0).toList();
   }
 
   static Future<List<SeriesItem>> series(
@@ -599,8 +636,8 @@ class XtreamService {
     );
     if (data is! List) return [];
     return data
-        .map((e) => SeriesItem.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
+        .whereType<Map>().map((e) => SeriesItem.fromJson(Map<String, dynamic>.from(e)))
+        .where((e) => e.id > 0).toList();
   }
 
   static Future<Map<String, dynamic>> seriesInfo(
@@ -632,13 +669,15 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int index = 0;
   int revision = 0;
+  final Set<int> visited = {0};
 
   @override
   Widget build(BuildContext context) {
     final pages = [
       HomePage(
         lang: widget.lang,
-        openTab: (i) => setState(() => index = i),
+        openSettings: _settings,
+        openTab: (i) => setState(() { index = i; visited.add(i); }),
       ),
       LivePage(
         key: ValueKey('live_$revision'),
@@ -671,7 +710,7 @@ class _HomeShellState extends State<HomeShell> {
             SizedBox(width: 10),
             Expanded(
               child: Text(
-                'AVOOZA Player',
+                (kDebugMode && bool.fromEnvironment('AVOOZA_PREVIEW')) ? 'AVOOZA PLAYER • TEST' : 'AVOOZA PLAYER',
                 style: TextStyle(fontWeight: FontWeight.w800),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -690,11 +729,11 @@ class _HomeShellState extends State<HomeShell> {
         ],
       ),
       body: NeonBackground(
-        child: IndexedStack(index: index, children: pages),
+        child: IndexedStack(index: index, children: [for (int i = 0; i < pages.length; i++) visited.contains(i) ? pages[i] : const SizedBox.shrink()]),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: index,
-        onDestinationSelected: (i) => setState(() => index = i),
+        onDestinationSelected: (i) => setState(() { index = i; visited.add(i); }),
         backgroundColor: const Color(0xFF070B1B),
         destinations: [
           NavigationDestination(
@@ -776,7 +815,8 @@ class _HomeShellState extends State<HomeShell> {
       ),
     );
     if (!mounted) return;
-    setState(() => revision++);
+    PlaylistCache.clear();
+    setState(() { revision++; visited..clear()..add(index); });
   }
 }
 
@@ -806,11 +846,13 @@ class NeonBackground extends StatelessWidget {
 class HomePage extends StatelessWidget {
   final String lang;
   final ValueChanged<int> openTab;
+  final VoidCallback openSettings;
 
   const HomePage({
     super.key,
     required this.lang,
     required this.openTab,
+    required this.openSettings,
   });
 
   @override
@@ -850,17 +892,25 @@ class HomePage extends StatelessWidget {
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: Text(t(lang, 'watch')),
                 ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: openSettings,
+                  icon: const Icon(Icons.playlist_add_rounded),
+                  label: Text(t(lang, 'settings')),
+                ),
               ],
             ),
           ),
           const SizedBox(height: 18),
-          GridView.count(
+          GridView(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 2,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-            childAspectRatio: 1.15,
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 300,
+              crossAxisSpacing: 14,
+              mainAxisSpacing: 14,
+              mainAxisExtent: 156,
+            ),
             children: [
               _tile(
                 t(lang, 'live'),
@@ -915,8 +965,10 @@ class HomePage extends StatelessWidget {
             const Spacer(),
             Text(
               title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 22,
+                fontSize: 19,
                 fontWeight: FontWeight.bold,
               ),
             ),
@@ -927,17 +979,26 @@ class HomePage extends StatelessWidget {
   }
 }
 
-class CategoryGrid extends StatelessWidget {
+class CategoryGrid extends StatefulWidget {
+  final String lang;
   final String title;
   final List<CategoryItem> categories;
   final void Function(CategoryItem) onTap;
 
   const CategoryGrid({
     super.key,
+    required this.lang,
     required this.title,
     required this.categories,
     required this.onTap,
   });
+
+  @override
+  State<CategoryGrid> createState() => _CategoryGridState();
+}
+
+class _CategoryGridState extends State<CategoryGrid> {
+  String query = '';
 
   IconData _iconFor(String name) {
     final n = name.toLowerCase();
@@ -953,34 +1014,49 @@ class CategoryGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final categories = widget.categories.where((item) =>
+      item.name.toLowerCase().contains(query.trim().toLowerCase())).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (title.isNotEmpty)
+        if (widget.title.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
             child: Text(
-              title,
+              widget.title,
               style: const TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
               ),
             ),
           ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+          child: TextField(
+            onChanged: (value) => setState(() => query = value),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search_rounded),
+              hintText: t(widget.lang, 'search'),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+          ),
+        ),
         Expanded(
-          child: GridView.builder(
+          child: categories.isEmpty
+              ? Center(child: Text(t(widget.lang, 'noContent')))
+              : GridView.builder(
             padding: const EdgeInsets.all(14),
             itemCount: categories.length,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 260,
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
-              childAspectRatio: 1.45,
+              mainAxisExtent: 126,
             ),
             itemBuilder: (_, i) {
               final c = categories[i];
               return InkWell(
-                onTap: () => onTap(c),
+                onTap: () => widget.onTap(c),
                 borderRadius: BorderRadius.circular(20),
                 child: Container(
                   padding: const EdgeInsets.all(16),
@@ -1039,7 +1115,7 @@ class ChannelLogo extends StatelessWidget {
       height: size,
       padding: const EdgeInsets.all(5),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: const Color(0xFF20284A),
         borderRadius: BorderRadius.circular(12),
       ),
       child: channel.logo.trim().isNotEmpty
@@ -1056,9 +1132,9 @@ class ChannelLogo extends StatelessWidget {
   }
 
   Widget _fallback() {
-    return const Icon(
-      Icons.live_tv_rounded,
-      color: Color(0xFF745CFF),
+    return Icon(
+      channel.kind == MediaKind.movie ? Icons.movie_rounded : channel.kind == MediaKind.series ? Icons.video_library_rounded : channel.kind == MediaKind.radio ? Icons.radio_rounded : Icons.live_tv_rounded,
+      color: const Color(0xFFB4ABFF),
     );
   }
 }
@@ -1111,59 +1187,15 @@ class _LivePageState extends State<LivePage> {
         return;
       }
 
-      final p = await SharedPreferences.getInstance();
-      final m3u = p.getString('m3u_url') ?? '';
-
+      final m3u = await SourceStore.get('m3u_url');
       if (m3u.isEmpty) {
-        if (!mounted) return;
-        setState(() => loading = false);
+        if (mounted) setState(() => loading = false);
         return;
       }
-
-      final r = await http.get(Uri.parse(m3u), headers: const {'User-Agent': 'AVOOZA-Player/2.1', 'Accept': '*/*'}).timeout(const Duration(seconds: 60));
-      if (r.statusCode != 200) {
-        throw Exception('HTTP ${r.statusCode}');
-      }
-
-      final body = utf8.decode(r.bodyBytes, allowMalformed: true);
-      final lines = const LineSplitter().convert(body);
-
-      String name = '';
-      String group = '';
-      String logo = '';
-      final result = <Channel>[];
-
-      String attr(String line, String key) {
-        return RegExp('$key="([^"]*)"', caseSensitive: false)
-                .firstMatch(line)
-                ?.group(1)
-                ?.trim() ??
-            '';
-      }
-
-      for (final raw in lines) {
-        final line = raw.trim();
-        if (line.startsWith('#EXTINF')) {
-          group = attr(line, 'group-title');
-          logo = attr(line, 'tvg-logo');
-          final comma = line.lastIndexOf(',');
-          name = comma >= 0 ? line.substring(comma + 1).trim() : 'Channel';
-        } else if (line.startsWith('http://') ||
-            line.startsWith('https://')) {
-          result.add(
-            Channel(
-              name: name.isEmpty ? 'Channel' : name,
-              url: line,
-              group: group.isEmpty ? 'Other' : group,
-              logo: logo,
-            ),
-          );
-          name = '';
-          group = '';
-          logo = '';
-        }
-      }
-
+      final result = (await PlaylistCache.get(m3u))
+          .where((e) => e.kind == MediaKind.live)
+          .map((e) => Channel(name: e.name, url: e.url, group: e.group,
+              logo: e.logo, kind: e.kind)).toList();
       final groups = result.map((e) => e.group).toSet().toList()..sort();
 
       if (!mounted) return;
@@ -1206,6 +1238,7 @@ class _LivePageState extends State<LivePage> {
     }
 
     return CategoryGrid(
+      lang: widget.lang,
       title: t(widget.lang, 'categories'),
       categories: categories,
       onTap: (cat) {
@@ -1288,6 +1321,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
 
       if (!mounted) return;
       setState(() {
+        error = null;
         all = data;
         visible = List.from(data);
         loading = false;
@@ -1334,7 +1368,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : error != null
-                      ? Center(child: Text(t(widget.lang, 'failed')))
+                      ? Center(child: FilledButton(onPressed: _load, child: Text(t(widget.lang, 'retry'))))
                       : ListView.separated(
                           padding: const EdgeInsets.all(14),
                           itemCount: visible.length,
@@ -1361,7 +1395,9 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (_) => PlayerPage(
+                                    builder: (_) => (c.kind == MediaKind.movie || c.kind == MediaKind.series)
+                                      ? VodPlayerPage(lang: widget.lang, title: c.name, url: c.url)
+                                      : PlayerPage(
                                       lang: widget.lang,
                                       channels: all,
                                       initialIndex: actual,
@@ -1378,6 +1414,48 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
       ),
     );
   }
+}
+
+class LocalMediaPage extends StatefulWidget {
+  final String lang;
+  final MediaKind kind;
+  const LocalMediaPage({super.key, required this.lang, required this.kind});
+  @override
+  State<LocalMediaPage> createState() => _LocalMediaPageState();
+}
+class _LocalMediaPageState extends State<LocalMediaPage> {
+  late Future<List<Channel>> future;
+  Future<List<Channel>> load() async {
+    final source = await SourceStore.get('m3u_url');
+    if (source.isEmpty) return [];
+    return (await PlaylistCache.get(source))
+        .where((e) => e.kind == widget.kind)
+        .map((e) => Channel(name: e.name, url: e.url, group: e.group,
+            logo: e.logo, kind: e.kind)).toList();
+  }
+  @override
+  void initState() { super.initState(); future = load(); }
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<Channel>>(
+    future: future,
+    builder: (context, snap) {
+      if (snap.connectionState != ConnectionState.done) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (snap.hasError) return Center(child: FilledButton(
+        onPressed: () => setState(() => future = load()),
+        child: Text(t(widget.lang, 'retry'))));
+      final channels = snap.data ?? [];
+      if (channels.isEmpty) return Center(child: Text(t(widget.lang, 'noContent')));
+      final groups = channels.map((e) => e.group).toSet().toList()..sort();
+      return CategoryGrid(lang: widget.lang, title: t(widget.lang, 'categories'),
+        categories: groups.map((e) => CategoryItem(e, e)).toList(),
+        onTap: (c) => Navigator.push(context, MaterialPageRoute(
+          builder: (_) => LiveCategoryPage(lang: widget.lang, title: c.name,
+            account: null, categoryId: null,
+            localChannels: channels.where((e) => e.group == c.id).toList()))));
+    },
+  );
 }
 
 class MoviesPage extends StatefulWidget {
@@ -1445,7 +1523,7 @@ class _MoviesPageState extends State<MoviesPage> {
     }
 
     if (account == null) {
-      return _needXtream();
+      return LocalMediaPage(lang: widget.lang, kind: MediaKind.movie);
     }
 
     if (categories.isEmpty) {
@@ -1453,6 +1531,7 @@ class _MoviesPageState extends State<MoviesPage> {
     }
 
     return CategoryGrid(
+      lang: widget.lang,
       title: t(widget.lang, 'categories'),
       categories: categories,
       onTap: (cat) {
@@ -1527,6 +1606,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
       );
       if (!mounted) return;
       setState(() {
+        error = null;
         all = data;
         visible = List.from(data);
         loading = false;
@@ -1573,7 +1653,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : error != null
-                      ? Center(child: Text(t(widget.lang, 'failed')))
+                      ? Center(child: FilledButton(onPressed: _load, child: Text(t(widget.lang, 'retry'))))
                       : _grid(),
             ),
           ],
@@ -1696,15 +1776,7 @@ class _SeriesPageState extends State<SeriesPage> {
     }
 
     if (account == null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(30),
-          child: Text(
-            t(widget.lang, 'needXtream'),
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
+      return LocalMediaPage(lang: widget.lang, kind: MediaKind.series);
     }
 
     if (categories.isEmpty) {
@@ -1712,6 +1784,7 @@ class _SeriesPageState extends State<SeriesPage> {
     }
 
     return CategoryGrid(
+      lang: widget.lang,
       title: t(widget.lang, 'categories'),
       categories: categories,
       onTap: (cat) {
@@ -1774,6 +1847,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
       );
       if (!mounted) return;
       setState(() {
+        error = null;
         all = data;
         visible = List.from(data);
         loading = false;
@@ -1820,7 +1894,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : error != null
-                      ? Center(child: Text(t(widget.lang, 'failed')))
+                      ? Center(child: FilledButton(onPressed: _load, child: Text(t(widget.lang, 'retry'))))
                       : _grid(),
             ),
           ],
@@ -2081,7 +2155,7 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
               '${t(widget.lang, 'season')} ${season.key}',
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
-            children: episodes.map<Widget>((item) {
+            children: episodes.whereType<Map>().map<Widget>((item) {
               final e = Map<String, dynamic>.from(item);
               final id = e['id']?.toString() ?? '';
               final title = e['title']?.toString() ?? 'Episode';
@@ -2176,7 +2250,8 @@ class _RadioPageState extends State<RadioPage> {
     }
 
     if (failed) return Center(child: FilledButton(onPressed: _load, child: Text(t(widget.lang, 'retry'))));
-    if (account == null || categories.isEmpty) {
+    if (account == null) return LocalMediaPage(lang: widget.lang, kind: MediaKind.radio);
+    if (categories.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(30),
@@ -2189,6 +2264,7 @@ class _RadioPageState extends State<RadioPage> {
     }
 
     return CategoryGrid(
+      lang: widget.lang,
       title: t(widget.lang, 'categories'),
       categories: categories,
       onTap: (cat) {
@@ -2264,30 +2340,31 @@ class _PlayerPageState extends State<PlayerPage> {
     final old = controller;
     controller = null;
     if (!mounted) return;
-    setState(() {
-      loading = true;
-      error = null;
-      showControls = true;
-    });
+    setState(() { loading = true; error = null; showControls = true; });
     await old?.dispose();
     if (!mounted) return;
-
-    try {
-      final c = VideoPlayerController.networkUrl(Uri.parse(current.url));
+    for (final url in [current.url, if (current.alternateUrl != null) current.alternateUrl!]) {
+      final uri = webUri(url);
+      if (uri == null) continue;
+      final c = VideoPlayerController.networkUrl(uri,
+         httpHeaders: const {'User-Agent': 'AVOOZA-Player/3.0'});
       controller = c;
-      await c.initialize().timeout(const Duration(seconds: 30));
-      if (!mounted || controller != c) return;
-      await c.play();
-      if (!mounted) return;
-      setState(() => loading = false);
-      _armTimer();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        loading = false;
-        error = 'failed';
-      });
+      try {
+        await c.initialize().timeout(const Duration(seconds: 20));
+        if (!mounted || controller != c) return;
+        await c.play();
+        if (!mounted || controller != c) return;
+        setState(() => loading = false);
+        _armTimer();
+        return;
+      } catch (_) {
+        if (!mounted || controller != c) return;
+        controller = null;
+        await c.dispose();
+        if (!mounted) return;
+      }
     }
+    if (mounted) setState(() { loading = false; error = 'failed'; });
   }
 
   Future<void> _change(int i) async {
@@ -2432,7 +2509,12 @@ class _PlayerPageState extends State<PlayerPage> {
     }
 
     final c = controller!;
-    final body = GestureDetector(
+    final body = ValueListenableBuilder<VideoPlayerValue>(
+      valueListenable: c,
+      builder: (context, value, child) {
+        if (value.hasError) return Center(child: FilledButton(
+          onPressed: _play, child: Text(t(widget.lang, 'retry'))));
+        return GestureDetector(
       onTap: () {
         setState(() => showControls = !showControls);
         if (showControls) _armTimer();
@@ -2513,6 +2595,8 @@ class _PlayerPageState extends State<PlayerPage> {
         ],
       ),
     );
+      },
+    );
 
     if (full) return body;
 
@@ -2560,20 +2644,31 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
   }
 
   Future<void> _play() async {
+    if (!mounted) return;
+    final old = controller;
+    controller = null;
+    setState(() { loading = true; error = null; });
+    await old?.dispose();
+    if (!mounted) return;
+    final uri = webUri(widget.url);
+    if (uri == null) {
+      setState(() { loading = false; error = 'failed'; });
+      return;
+    }
+    final c = VideoPlayerController.networkUrl(uri,
+        httpHeaders: const {'User-Agent': 'AVOOZA-Player/3.0'});
+    controller = c;
     try {
-      final c = VideoPlayerController.networkUrl(Uri.parse(widget.url));
-      controller = c;
       await c.initialize().timeout(const Duration(seconds: 30));
       if (!mounted || controller != c) return;
       await c.play();
-      if (!mounted) return;
+      if (!mounted || controller != c) return;
       setState(() => loading = false);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        loading = false;
-        error = 'failed';
-      });
+    } catch (_) {
+      if (!mounted || controller != c) return;
+      controller = null;
+      await c.dispose();
+      if (mounted) setState(() { loading = false; error = 'failed'; });
     }
   }
 
@@ -2624,8 +2719,13 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : error != null
-              ? Center(child: Text(t(widget.lang, 'failed')))
-              : GestureDetector(
+              ? Center(child: FilledButton(onPressed: _play, child: Text(t(widget.lang, 'retry'))))
+              : ValueListenableBuilder<VideoPlayerValue>(
+                valueListenable: controller!,
+                builder: (context, value, child) {
+                  if (value.hasError) return Center(child: FilledButton(
+                    onPressed: _play, child: Text(t(widget.lang, 'retry'))));
+                  return GestureDetector(
                   onDoubleTap: _toggleFullscreen,
                   child: Stack(
                     fit: StackFit.expand,
@@ -2658,20 +2758,40 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
                         ),
                       ),
                       Positioned(
-                        right: 16,
-                        bottom: 16,
-                        child: IconButton.filled(
-                          onPressed: _toggleFullscreen,
-                          icon: Icon(
-                            fullscreen
-                                ? Icons.fullscreen_exit_rounded
-                                : Icons.fullscreen_rounded,
+                        left: 12, right: 12, bottom: 12,
+                        child: SafeArea(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              VideoProgressIndicator(controller!, allowScrubbing: true,
+                                padding: const EdgeInsets.symmetric(vertical: 12)),
+                              Row(children: [
+                                IconButton.filledTonal(
+                                  onPressed: () {
+                                    final c = controller!;
+                                    final next = c.value.position - const Duration(seconds: 10);
+                                    c.seekTo(next.isNegative ? Duration.zero : next);
+                                  }, icon: const Icon(Icons.replay_10)),
+                                const Spacer(),
+                                IconButton.filledTonal(
+                                  onPressed: () {
+                                    final c = controller!;
+                                    final next = c.value.position + const Duration(seconds: 10);
+                                    c.seekTo(next > c.value.duration ? c.value.duration : next);
+                                  }, icon: const Icon(Icons.forward_10)),
+                                IconButton.filled(
+                                  onPressed: _toggleFullscreen,
+                                  icon: Icon(fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded)),
+                              ]),
+                            ],
                           ),
                         ),
                       ),
                     ],
                   ),
-                ),
+                );
+                },
+              ),
     );
   }
 }
@@ -2700,58 +2820,48 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _m3uDialog() async {
-    final p = await SharedPreferences.getInstance();
-    final c = TextEditingController(text: p.getString('m3u_url') ?? '');
-
+    var value = await SourceStore.get('m3u_url');
     if (!mounted) return;
-
-    await showDialog(
+    final selected = await showDialog<String>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: Text(t(lang, 'addM3u')),
-        content: TextField(
-          controller: c,
+        content: TextFormField(
+          initialValue: value,
+          onChanged: (text) => value = text,
           keyboardType: TextInputType.url,
-          decoration: const InputDecoration(
-            labelText: 'M3U URL',
-            border: OutlineInputBorder(),
-          ),
+          decoration: const InputDecoration(labelText: 'M3U URL',
+            border: OutlineInputBorder()),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t(lang, 'cancel')),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final value = c.text.trim();
-              final uri = Uri.tryParse(value);
-              if (uri == null || !['http', 'https'].contains(uri.scheme) || uri.host.isEmpty) {
-                ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(t(lang, 'invalid'))));
-                return;
-              }
-              final p = await SharedPreferences.getInstance();
-              await p.setString('m3u_url', value);
-              if (!mounted) return;
-              Navigator.pop(context);
-            },
-            child: Text(t(lang, 'save')),
-          ),
+          TextButton(onPressed: () => Navigator.pop(dialogContext),
+            child: Text(t(lang, 'cancel'))),
+          FilledButton(onPressed: () {
+            if (webUri(value) == null) {
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(content: Text(t(lang, 'invalid'))));
+              return;
+            }
+            Navigator.pop(dialogContext, value.trim());
+          }, child: Text(t(lang, 'save'))),
         ],
       ),
     );
-
-    c.dispose();
+    if (!mounted || selected == null) return;
+    try {
+      await SourceStore.put('m3u_url', selected);
+      await SourceStore.clearXtream();
+      PlaylistCache.clear();
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(t(lang, 'failed'))));
+    }
   }
 
   Future<void> _xtreamDialog() async {
-    final p = await SharedPreferences.getInstance();
-    final server =
-        TextEditingController(text: p.getString('xtream_server') ?? '');
-    final user =
-        TextEditingController(text: p.getString('xtream_username') ?? '');
-    final pass =
-        TextEditingController(text: p.getString('xtream_password') ?? '');
+    var server = await SourceStore.get('xtream_server');
+    var user = await SourceStore.get('xtream_username');
+    var pass = await SourceStore.get('xtream_password');
 
     if (!mounted) return;
 
@@ -2762,24 +2872,24 @@ class _SettingsPageState extends State<SettingsPage> {
         content: SingleChildScrollView(
           child: Column(
             children: [
-              TextField(
-                controller: server,
+              TextFormField(
+                initialValue: server, onChanged: (v) => server = v,
                 decoration: InputDecoration(
                   labelText: t(lang, 'server'),
                   border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: user,
+              TextFormField(
+                initialValue: user, onChanged: (v) => user = v,
                 decoration: InputDecoration(
                   labelText: t(lang, 'username'),
                   border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: pass,
+              TextFormField(
+                initialValue: pass, onChanged: (v) => pass = v,
                 obscureText: true,
                 decoration: InputDecoration(
                   labelText: t(lang, 'password'),
@@ -2796,9 +2906,9 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           FilledButton(
             onPressed: () async {
-              var s = server.text.trim();
-              final u = user.text.trim();
-              final pw = pass.text.trim();
+              var s = server.trim();
+              final u = user.trim();
+              final pw = pass.trim();
               if (s.isEmpty || u.isEmpty || pw.isEmpty) return;
 
               if (!s.startsWith('http://') && !s.startsWith('https://')) {
@@ -2808,6 +2918,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 s = s.substring(0, s.length - 1);
               }
 
+              final uri = webUri(s);
+              if (uri == null) {
+                ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(content: Text(t(lang, 'invalid'))));
+                return;
+              }
               final test = XtreamAccount(
                 server: s,
                 username: u,
@@ -2828,10 +2943,11 @@ class _SettingsPageState extends State<SettingsPage> {
 
                 if (!ok) throw Exception('Invalid account');
 
-                final p = await SharedPreferences.getInstance();
-                await p.setString('xtream_server', s);
-                await p.setString('xtream_username', u);
-                await p.setString('xtream_password', pw);
+                await SourceStore.put('xtream_server', s);
+                await SourceStore.put('xtream_username', u);
+                await SourceStore.put('xtream_password', pw);
+                await SourceStore.remove('m3u_url');
+                PlaylistCache.clear();
 
                 if (!mounted) return;
                 Navigator.pop(context);
@@ -2851,9 +2967,6 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
 
-    server.dispose();
-    user.dispose();
-    pass.dispose();
   }
 
   @override
@@ -2921,8 +3034,8 @@ class _SettingsPageState extends State<SettingsPage> {
               leading: const Icon(Icons.delete_forever_rounded),
               title: Text(t(lang, 'removeM3u')),
               onTap: () async {
-                final p = await SharedPreferences.getInstance();
-                await p.remove('m3u_url');
+                await SourceStore.remove('m3u_url');
+                PlaylistCache.clear();
               },
             ),
             const SizedBox(height: 10),
@@ -2931,18 +3044,31 @@ class _SettingsPageState extends State<SettingsPage> {
               leading: const Icon(Icons.person_remove_alt_1_rounded),
               title: Text(t(lang, 'removeXtream')),
               onTap: () async {
-                final p = await SharedPreferences.getInstance();
-                await p.remove('xtream_server');
-                await p.remove('xtream_username');
-                await p.remove('xtream_password');
+                await SourceStore.clearXtream();
               },
             ),
             const SizedBox(height: 10),
             ListTile(
               tileColor: Colors.white.withOpacity(.05),
+              leading: const Icon(Icons.workspace_premium),
+              title: const Text('AVOOZA PRO'),
+              subtitle: Text(lang == 'ar' ? 'إدارة الاشتراك' : lang == 'fr' ? 'Gérer l’abonnement' : lang == 'nl' ? 'Abonnement beheren' : 'Manage subscription'),
+              onTap: () async {
+                final uri = Uri.parse(defaultTargetPlatform == TargetPlatform.iOS
+                    ? 'https://apps.apple.com/account/subscriptions'
+                    : 'https://play.google.com/store/account/subscriptions');
+                try {
+                  if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) throw StateError('unavailable');
+                } catch (_) {
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(lang, 'failed'))));
+                }
+              },
+            ),
+            ListTile(
+              tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 2.0'),
+              subtitle: const Text('Version 3.0 • PRO'),
             ),
           ],
         ),
