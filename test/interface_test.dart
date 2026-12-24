@@ -147,4 +147,15 @@ void main() {
     expect(find.text('No artwork'),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+  testWidgets('channel logo requests fallback even when primary is absent',(tester)async{
+    var calls=0;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:ChannelLogo(channel:Channel(
+      name:'FR | France 2',url:'https://example.com/live/u/p/42.ts',group:'France',logo:'',
+      loadLogo:()async{calls++;return [];},
+    )))));
+    await tester.pumpAndSettle();
+    expect(calls,1);
+    expect(find.text('F2'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
 }

@@ -6,7 +6,8 @@ enum MediaKind { live, movie, series, radio }
 class PlaylistEntry {
   final String name, url, group, logo;
   final MediaKind kind;
-  const PlaylistEntry(this.name, this.url, this.group, this.logo, this.kind);
+  final List<String> artworkAlternatives;
+  const PlaylistEntry(this.name, this.url, this.group, this.logo, this.kind,{this.artworkAlternatives=const []});
 }
 
 Uri? webUri(String input) {
@@ -121,7 +122,8 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
   if (header.contains('#EXT-X-TARGETDURATION') || header.contains('#EXT-X-STREAM-INF')) return [];
   final result = <PlaylistEntry>[];
   final keys = <String>{};
-  String name = '', group = '', logo = '', section = '';
+  String name = '', group = '', section = '';
+  List<String> images=[];
   bool item = false;
   for (final raw in const LineSplitter().convert(data)) {
     final line = raw.trim().replaceFirst('\uFEFF', '');
@@ -144,7 +146,7 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
       group = _metadataValue(metadata, 'group-title');
       if (group.isEmpty) group = _metadataValue(metadata, 'tvg-group');
       if (group.isEmpty) group = _metadataValue(metadata, 'group');
-      logo = artworkUrl(base, ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon','cover-big','movie-image','image','tvg-image','icon']
+      images = artworkUrls(base, ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon','cover-big','movie-image','image','tvg-image','icon']
           .map((key)=>_metadataValue(metadata,key)));
       name = comma < 0 ? '' : line.substring(comma + 1).trim();
       if (name.isEmpty) name = _metadataValue(metadata, 'tvg-name');
@@ -161,11 +163,11 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
         final category = providedGroup.isEmpty || providedGroup.toLowerCase() == 'other'
             ? inferredGroup(title, kind) : providedGroup;
         final key = uri.toString() + '\n' + category;
-        final image = artworkUrl(base, [logo]);
         if (keys.add(key)) result.add(PlaylistEntry(
-          title, uri.toString(), category, image, kind));
+          title, uri.toString(), category, images.isEmpty?'':images.first, kind,
+          artworkAlternatives:images.skip(1).toList()));
       }
-      item = false; name = ''; group = ''; logo = '';
+      item = false; name = ''; group = ''; images = [];
     }
   }
   return result;
@@ -207,53 +209,96 @@ String? providerStreamId(Uri source, PlaylistEntry entry) {
   return RegExp(r'^([0-9]+)(?:\.[a-zA-Z0-9]+)?$').firstMatch(tail.last)?.group(1);
 }
 
-List<PlaylistEntry> mergeProviderArtwork(Uri source, List<PlaylistEntry> entries,
-    MediaKind kind, List<dynamic> records) {
-  final images = <String,String>{};
-  for (final record in records.whereType<Map>()) {
-    final id = record['stream_id']?.toString() ?? '';
-    if (id.isEmpty) continue;
-    final art = artworkUrl(source, [record['stream_icon'],record['cover_big'],record['cover'],record['poster'],record['movie_image'],record['thumbnail'],record['image'],record['logo'],record['backdrop_path']]);
-    if (art.isNotEmpty) images[id] = art;
+/// Return artwork candidates only for exact stream IDs from the authorized API.
+Map<String,List<String>> providerArtworkIndex(Uri source,List<dynamic> records) {
+  final images=<String,List<String>>{};
+  for(final record in records.whereType<Map>()){
+    final id=record['stream_id']?.toString()??'';
+    if(id.isEmpty)continue;
+    final art=artworkUrls(source,[record['stream_icon'],record['cover_big'],record['cover'],
+      record['poster'],record['movie_image'],record['thumbnail'],record['image'],record['logo'],
+      record['tvg_logo'],record['tvg-logo'],record['icon'],record['images'],record['backdrop_path']]);
+    if(art.isNotEmpty)images[id]=art;
   }
-  return entries.map((entry) {
-    if (entry.kind != kind || entry.logo.isNotEmpty) return entry;
-    final id = providerStreamId(source, entry);
-    final image = images[id];
-    return image == null ? entry : PlaylistEntry(entry.name, entry.url, entry.group, image, entry.kind);
+  return images;
+}
+List<PlaylistEntry> mergeProviderArtwork(Uri source,List<PlaylistEntry> entries,
+    MediaKind kind,List<dynamic> records) {
+  final images=providerArtworkIndex(source,records);
+  return entries.map((entry){
+    if(entry.kind!=kind)return entry;
+    final id=providerStreamId(source,entry);
+    final extra=images[id];
+    if(extra==null)return entry;
+    final all=[entry.logo,...entry.artworkAlternatives,...extra].where((x)=>x.isNotEmpty).toSet().toList();
+    return PlaylistEntry(entry.name,entry.url,entry.group,all.isEmpty?'':all.first,entry.kind,
+      artworkAlternatives:all.skip(1).toList());
   }).toList();
 }
 
-Future<List<PlaylistEntry>> enrichPlaylistArtwork(Uri source, List<PlaylistEntry> entries) async {
-  final client = http.Client();
-  try {
-    final kinds = [MediaKind.live,MediaKind.movie].where((kind) =>
-      sameProviderArtworkApi(source,kind) != null &&
-      entries.any((entry) => entry.kind == kind && entry.logo.isEmpty &&
-        providerStreamId(source,entry) != null)).toList();
-    final results = await Future.wait(kinds.map((kind) async {
-      try {
-        final request = http.Request('GET', sameProviderArtworkApi(source,kind)!)
-          ..followRedirects = false
-          ..headers['Accept'] = 'application/json'
-          ..headers['User-Agent'] = 'AVOOZA-Player/4.8';
-        final response = await client.send(request).timeout(const Duration(seconds: 8));
-        if (response.statusCode != 200) return <dynamic>[];
-        final bytes = <int>[];
-        await for (final chunk in response.stream.timeout(const Duration(seconds: 8))) {
-          bytes.addAll(chunk);
-          if (bytes.length > 20000000) return <dynamic>[];
-        }
-        final data = jsonDecode(utf8.decode(bytes,allowMalformed:true));
-        return data is List ? data : <dynamic>[];
-      } catch (_) { return <dynamic>[]; }
-    })).timeout(const Duration(seconds: 12));
-    var result = entries;
-    for (var i = 0; i < kinds.length; i++) {
-      result = mergeProviderArtwork(source,result,kinds[i],results[i]);
+/// Shared API request, also used lazily when an advertised M3U logo is broken.
+/// Keep cache bounded and expire negative results to avoid request storms.
+class PlaylistArtworkApi {
+  static final _cache=<(String,MediaKind),(DateTime,Future<List<dynamic>>)>{};
+  static final _indexes=<(String,MediaKind),(DateTime,Future<Map<String,List<String>>>)>{};
+  static void clear(){_cache.clear();_indexes.clear();}
+  static Future<List<dynamic>> records(Uri source,MediaKind kind) {
+    final api=sameProviderArtworkApi(source,kind);
+    if(api==null)return Future.value([]);
+    final key=(api.toString(),kind);
+    final previous=_cache[key];
+    if(previous!=null && DateTime.now().difference(previous.$1)<const Duration(minutes:5))return previous.$2;
+    if(_cache.length>=8)_cache.remove(_cache.keys.first);
+    final pending=_fetch(api);
+    _cache[key]=(DateTime.now(),pending);
+    return pending;
+  }
+  static Future<List<dynamic>> _fetch(Uri api) async {
+    final client=http.Client();
+    try{
+      final request=http.Request('GET',api)..followRedirects=false
+        ..headers['Accept']='application/json'
+        ..headers['User-Agent']='AVOOZA-Player/2.1';
+      final response=await client.send(request).timeout(const Duration(seconds:8));
+      if(response.statusCode!=200)return [];
+      final bytes=<int>[];
+      final clock=Stopwatch()..start();
+      await for(final chunk in response.stream.timeout(const Duration(seconds:8))){
+        bytes.addAll(chunk);
+        if(bytes.length>20000000||clock.elapsed>const Duration(seconds:12))return [];
+      }
+      final data=jsonDecode(utf8.decode(bytes,allowMalformed:true));
+      return data is List?data:[];
+    }catch(_){return [];}finally{client.close();}
+  }
+  static Future<List<String>> fallback(Uri source,PlaylistEntry entry) async{
+    final id=providerStreamId(source,entry);
+    if(id==null)return [];
+    final api=sameProviderArtworkApi(source,entry.kind);
+    if(api==null)return [];
+    final key=(api.toString(),entry.kind);
+    final prior=_indexes[key];
+    final Future<Map<String,List<String>>> pending;
+    if(prior!=null&&DateTime.now().difference(prior.$1)<const Duration(minutes:5)){
+      pending=prior.$2;
+    }else{
+      if(_indexes.length>=8)_indexes.remove(_indexes.keys.first);
+      pending=records(source,entry.kind).then((list)=>providerArtworkIndex(source,list));
+      _indexes[key]=(DateTime.now(),pending);
     }
+    return (await pending)[id]??[];
+  }
+}
+Future<List<PlaylistEntry>> enrichPlaylistArtwork(Uri source,List<PlaylistEntry> entries) async {
+  try{
+    final kinds=[MediaKind.live,MediaKind.movie].where((kind)=>
+      sameProviderArtworkApi(source,kind)!=null && entries.any((entry)=>
+        entry.kind==kind&&entry.logo.isEmpty&&providerStreamId(source,entry)!=null)).toList();
+    final results=await Future.wait(kinds.map((kind)=>PlaylistArtworkApi.records(source,kind))).timeout(const Duration(seconds:12));
+    var result=entries;
+    for(var i=0;i<kinds.length;i++){result=mergeProviderArtwork(source,result,kinds[i],results[i]);}
     return result;
-  } catch (_) { return entries; } finally { client.close(); }
+  }catch(_){return entries;}
 }
 
 class PlaylistCache {
@@ -261,7 +306,7 @@ class PlaylistCache {
   static Future<List<PlaylistEntry>>? _pending;
   static DateTime? _time;
 
-  static void clear() { _source = null; _pending = null; _time = null; }
+  static void clear() { _source = null; _pending = null; _time = null; PlaylistArtworkApi.clear(); }
 
   static Future<List<PlaylistEntry>> get(String source) {
     if (_source == source && _pending != null && _time != null &&

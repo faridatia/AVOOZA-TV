@@ -111,4 +111,13 @@ file:///etc/file
     final merged=mergeProviderArtwork(src,entries,MediaKind.movie,[{'stream_id':42,'cover_big':'/cover.jpg'}]);
     expect(merged.map((e)=>e.logo),['http://example.com/cover.jpg','','']);
   });
+  test('M3U retains alternate logos and adds provider API candidates',(){
+    final source=Uri.parse('https://example.com/get.php?username=u&password=p');
+    final items=parsePlaylist('#EXTM3U\n#EXTINF:-1 tvg-logo="/first.svg" logo="/second.png",News\nhttps://example.com/live/u/p/42.ts',source);
+    expect(items.single.logo,'https://example.com/first.svg');
+    expect(items.single.artworkAlternatives,['https://example.com/second.png']);
+    final enriched=mergeProviderArtwork(source,items,MediaKind.live,[{'stream_id':42,'stream_icon':'/third.webp'}]);
+    expect(enriched.single.artworkAlternatives,['https://example.com/second.png','https://example.com/third.webp']);
+    expect(enriched.single.logo,items.single.logo);
+  });
 }
