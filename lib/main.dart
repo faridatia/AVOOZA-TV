@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'playlist.dart';
 import 'pro.dart';
+import 'startup.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -27,6 +28,7 @@ class AvoozaApp extends StatefulWidget {
 
 class _AvoozaAppState extends State<AvoozaApp> {
   String lang = 'en';
+  bool ready = false;
 
   @override
   void initState() {
@@ -35,9 +37,14 @@ class _AvoozaAppState extends State<AvoozaApp> {
   }
 
   Future<void> _load() async {
-    final p = await SharedPreferences.getInstance();
+    String saved = 'en';
+    try {
+      final p = await SharedPreferences.getInstance();
+      saved = p.getString('language') ?? 'en';
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 650));
     if (!mounted) return;
-    setState(() => lang = p.getString('language') ?? 'en');
+    setState(() { lang = saved; ready = true; });
   }
 
   Future<void> _setLang(String value) async {
@@ -63,7 +70,8 @@ class _AvoozaAppState extends State<AvoozaApp> {
       ),
       builder: (context, child) => Directionality(
         textDirection: lang == 'ar' ? TextDirection.rtl : TextDirection.ltr,
-        child: ProGate(lang: lang, onLangChanged: _setLang, child: child!),
+        child: ready ? ProGate(lang: lang, onLangChanged: _setLang, child: child!)
+            : BrandedSplash(lang: lang),
       ),
       home: HomeShell(lang: lang, onLangChanged: _setLang),
     );
@@ -491,6 +499,7 @@ class MovieItem {
   final String extension;
   final String categoryId;
   final double rating;
+  final int added;
 
   const MovieItem({
     required this.id,
@@ -499,6 +508,7 @@ class MovieItem {
     required this.extension,
     required this.categoryId,
     required this.rating,
+    this.added = 0,
   });
 
   factory MovieItem.fromJson(Map<String, dynamic> j) {
@@ -509,6 +519,7 @@ class MovieItem {
       extension: j['container_extension']?.toString() ?? 'mp4',
       categoryId: j['category_id']?.toString() ?? '',
       rating: double.tryParse(j['rating']?.toString() ?? '') ?? 0,
+      added: int.tryParse(j['added']?.toString() ?? '') ?? 0,
     );
   }
 }
@@ -652,6 +663,42 @@ class XtreamService {
   }
 }
 
+class HomeMovie {
+  final String title, poster, url, rating;
+  final int added;
+  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0});
+}
+
+class HomeCatalogue {
+  final List<HomeMovie> movies;
+  final bool dated;
+  const HomeCatalogue(this.movies, this.dated);
+  static HomeCatalogue fromMovies(List<HomeMovie> items) {
+    final dated = items.any((item) => item.added > 0);
+    final list = dated ? items.where((item) => item.added > 0).toList() : List<HomeMovie>.from(items);
+    if (dated) list.sort((a, b) => b.added.compareTo(a.added));
+    return HomeCatalogue(list.take(12).toList(), dated);
+  }
+
+  static Future<HomeCatalogue> load() async {
+    final account = await XtreamService.loadAccount();
+    if (account != null) {
+      final data = await XtreamService.movies(account);
+      return fromMovies(data.map((movie) {
+        final ext = RegExp(r'^[A-Za-z0-9]+$').hasMatch(movie.extension) ? movie.extension : 'mp4';
+        final url = '${account.cleanServer}/movie/${Uri.encodeComponent(account.username)}/${Uri.encodeComponent(account.password)}/${movie.id}.$ext';
+        return HomeMovie(movie.name, movie.poster, url,
+          rating: movie.rating > 0 ? movie.rating.toString() : '', added: movie.added);
+      }).toList());
+    }
+    final source = await SourceStore.get('m3u_url');
+    if (source.isEmpty) return const HomeCatalogue([], false);
+    final list = await PlaylistCache.get(source);
+    return fromMovies(list.where((item) => item.kind == MediaKind.movie)
+      .map((item) => HomeMovie(item.name, item.logo, item.url)).toList());
+  }
+}
+
 class HomeShell extends StatefulWidget {
   final String lang;
   final ValueChanged<String> onLangChanged;
@@ -670,14 +717,64 @@ class _HomeShellState extends State<HomeShell> {
   int index = 0;
   int revision = 0;
   final Set<int> visited = {0};
+  bool checking = true, configured = false, showSetup = false;
+  Future<HomeCatalogue>? catalogue;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshSource(initial: true);
+  }
+
+  Future<bool> _refreshSource({bool initial = false}) async {
+    bool found = false;
+    try {
+      found = await XtreamService.loadAccount() != null ||
+          webUri(await SourceStore.get('m3u_url')) != null;
+    } catch (_) {}
+    if (!mounted) return false;
+    setState(() {
+      checking = false;
+      configured = found;
+      if (initial) showSetup = !found;
+      catalogue = found ? HomeCatalogue.load() : null;
+      // Cached future is read by HomePage. Avoid unhandled errors if setup is open.
+      catalogue?.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      revision++;
+      visited..clear()..add(index);
+    });
+    return found;
+  }
+
+  Future<bool> _sourceSettings(String source) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) =>
+      SettingsPage(lang: widget.lang, onLangChanged: widget.onLangChanged, initialSource: source)));
+    PlaylistCache.clear();
+    return _refreshSource();
+  }
+
+  Future<void> _device() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) =>
+      DeviceSetupPage(lang: widget.lang, configured: configured, onAddSource: _sourceSettings)));
+  }
+
+  void _select(int i) => setState(() { index = i; visited.add(i); });
 
   @override
   Widget build(BuildContext context) {
+    if (checking) return BrandedSplash(lang: widget.lang);
+    if (showSetup) return DeviceSetupPage(lang: widget.lang, configured: configured,
+      onAddSource: _sourceSettings, onContinue: () => setState(() => showSetup = false));
+    final wide = MediaQuery.sizeOf(context).width >= 850;
     final pages = [
       HomePage(
         lang: widget.lang,
         openSettings: _settings,
-        openTab: (i) => setState(() { index = i; visited.add(i); }),
+        openDevice: _device,
+        sourceConfigured: configured,
+        catalogue: catalogue,
+        onReload: () { PlaylistCache.clear(); _refreshSource(); },
+        openTab: _select,
       ),
       LivePage(
         key: ValueKey('live_$revision'),
@@ -702,11 +799,7 @@ class _HomeShellState extends State<HomeShell> {
         backgroundColor: const Color(0xFF070B1B),
         title: const Row(
           children: [
-            CircleAvatar(
-              radius: 15,
-              backgroundColor: Color(0xFF745CFF),
-              child: Icon(Icons.play_arrow_rounded, color: Colors.white),
-            ),
+            BrandMark(size: 36),
             SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -728,12 +821,26 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ],
       ),
-      body: NeonBackground(
-        child: IndexedStack(index: index, children: [for (int i = 0; i < pages.length; i++) visited.contains(i) ? pages[i] : const SizedBox.shrink()]),
-      ),
-      bottomNavigationBar: NavigationBar(
+      body: Row(children: [
+        if (wide) NavigationRail(
+          selectedIndex: index, onDestinationSelected: _select,
+          backgroundColor: const Color(0xFF090B20),
+          labelType: NavigationRailLabelType.all,
+          destinations: [
+            NavigationRailDestination(icon: const Icon(Icons.home_rounded), label: Text(t(widget.lang, 'home'))),
+            NavigationRailDestination(icon: const Icon(Icons.live_tv_rounded), label: Text(t(widget.lang, 'live'))),
+            NavigationRailDestination(icon: const Icon(Icons.movie_rounded), label: Text(t(widget.lang, 'movies'))),
+            NavigationRailDestination(icon: const Icon(Icons.video_library_rounded), label: Text(t(widget.lang, 'series'))),
+            NavigationRailDestination(icon: const Icon(Icons.radio_rounded), label: Text(t(widget.lang, 'radio'))),
+          ],
+        ),
+        Expanded(child: NeonBackground(
+          child: IndexedStack(index: index, children: [for (int i = 0; i < pages.length; i++) visited.contains(i) ? pages[i] : const SizedBox.shrink()]),
+        )),
+      ]),
+      bottomNavigationBar: wide ? null : NavigationBar(
         selectedIndex: index,
-        onDestinationSelected: (i) => setState(() { index = i; visited.add(i); }),
+        onDestinationSelected: _select,
         backgroundColor: const Color(0xFF070B1B),
         destinations: [
           NavigationDestination(
@@ -816,7 +923,7 @@ class _HomeShellState extends State<HomeShell> {
     );
     if (!mounted) return;
     PlaylistCache.clear();
-    setState(() { revision++; visited..clear()..add(index); });
+    await _refreshSource();
   }
 }
 
@@ -847,136 +954,129 @@ class HomePage extends StatelessWidget {
   final String lang;
   final ValueChanged<int> openTab;
   final VoidCallback openSettings;
+  final VoidCallback? openDevice, onReload;
+  final bool sourceConfigured;
+  final Future<HomeCatalogue>? catalogue;
 
-  const HomePage({
-    super.key,
-    required this.lang,
-    required this.openTab,
-    required this.openSettings,
-  });
+  const HomePage({super.key, required this.lang, required this.openTab,
+    required this.openSettings, this.openDevice, this.onReload,
+    this.sourceConfigured = false, this.catalogue});
+
+  String txt(String en, String ar, String fr, String nl) => setupText(lang, en, ar, fr, nl);
+
+  void play(BuildContext context, HomeMovie movie) => Navigator.push(context,
+    MaterialPageRoute(builder: (_) => VodPlayerPage(lang: lang, title: movie.title, url: movie.url)));
 
   @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(28),
-              gradient: const LinearGradient(
-                colors: [
-                  Color(0xFF10204C),
-                  Color(0xFF122D64),
-                  Color(0xFF32115D),
-                ],
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  t(lang, 'stories'),
-                  style: const TextStyle(
-                    fontSize: 34,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(t(lang, 'storySub')),
-                const SizedBox(height: 18),
-                FilledButton.icon(
-                  onPressed: () => openTab(1),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: Text(t(lang, 'watch')),
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: openSettings,
-                  icon: const Icon(Icons.playlist_add_rounded),
-                  label: Text(t(lang, 'settings')),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          GridView(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 300,
-              crossAxisSpacing: 14,
-              mainAxisSpacing: 14,
-              mainAxisExtent: 156,
-            ),
-            children: [
-              _tile(
-                t(lang, 'live'),
-                Icons.live_tv_rounded,
-                const [Color(0xFF0066FF), Color(0xFF00C6FF)],
-                () => openTab(1),
-              ),
-              _tile(
-                t(lang, 'movies'),
-                Icons.movie_rounded,
-                const [Color(0xFF7F00FF), Color(0xFFE100FF)],
-                () => openTab(2),
-              ),
-              _tile(
-                t(lang, 'series'),
-                Icons.video_library_rounded,
-                const [Color(0xFFB400FF), Color(0xFFFF4D96)],
-                () => openTab(3),
-              ),
-              _tile(
-                t(lang, 'radio'),
-                Icons.radio_rounded,
-                const [Color(0xFFFF7A18), Color(0xFFFFB74D)],
-                () => openTab(4),
-              ),
+  Widget build(BuildContext context) => SingleChildScrollView(
+    padding: const EdgeInsets.all(16),
+    child: Center(child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 1400),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        FutureBuilder<HomeCatalogue>(future: catalogue, builder: (context, snap) {
+          final library = snap.data;
+          final featured = library != null && library.movies.isNotEmpty ? library.movies.first : null;
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            _hero(context, featured),
+            if (sourceConfigured && snap.connectionState == ConnectionState.waiting)
+              const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: LinearProgressIndicator()),
+            if (sourceConfigured && snap.hasError)
+              Padding(padding: const EdgeInsets.only(top: 14), child: OutlinedButton.icon(
+                onPressed: onReload, icon: const Icon(Icons.refresh), label: Text(t(lang,'retry')))),
+            if (library != null && library.movies.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Row(children: [
+                Expanded(child: Text(library.dated
+                  ? txt('Recently added films','أحدث الأفلام المضافة','Films récemment ajoutés','Recent toegevoegde films')
+                  : txt('Films from your playlist','أفلام من قائمتك','Films de votre liste','Films uit je afspeellijst'),
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+                TextButton(onPressed: () => openTab(2), child: Text(t(lang,'all'))),
+              ]),
+              const SizedBox(height: 8),
+              SizedBox(height: 220, child: ListView.separated(scrollDirection: Axis.horizontal,
+                itemCount: library.movies.length, separatorBuilder: (_, __) => const SizedBox(width: 14),
+                itemBuilder: (_, i) {
+                  final movie = library.movies[i];
+                  return SizedBox(width: 126, child: PosterCard(title: movie.title,
+                    image: webUri(movie.poster) != null ? movie.poster : '', rating: movie.rating,
+                    icon: Icons.movie_rounded, onTap: () => play(context, movie)));
+                })),
             ],
-          ),
-        ],
-      ),
+          ]);
+        }),
+        const SizedBox(height: 18),
+        LayoutBuilder(builder: (context, constraints) {
+          final count = constraints.maxWidth >= 740 ? 4 : constraints.maxWidth >= 270 ? 2 : 1;
+          return GridView.count(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: count, crossAxisSpacing: 12, mainAxisSpacing: 12,
+            mainAxisExtent: 118,
+            children: [
+              _tile(t(lang, 'live'), Icons.live_tv_rounded, const Color(0xFF31CFFF), () => openTab(1)),
+              _tile(t(lang, 'movies'), Icons.movie_rounded, const Color(0xFFB88CFF), () => openTab(2)),
+              _tile(t(lang, 'series'), Icons.video_library_rounded, const Color(0xFFF595D1), () => openTab(3)),
+              _tile(t(lang, 'radio'), Icons.radio_rounded, const Color(0xFFFFB96C), () => openTab(4)),
+            ]);
+        }),
+        const SizedBox(height: 14),
+        Wrap(spacing: 10, runSpacing: 6, children: [
+          OutlinedButton.icon(onPressed: openSettings, icon: const Icon(Icons.settings_rounded), label: Text(t(lang, 'settings'))),
+          if (openDevice != null) OutlinedButton.icon(onPressed: openDevice,
+            icon: const Icon(Icons.devices_rounded), label: Text(txt('Device','الجهاز','Appareil','Apparaat'))),
+          if (onReload != null) OutlinedButton.icon(onPressed: onReload,
+            icon: const Icon(Icons.refresh_rounded), label: Text(txt('Refresh','تحديث','Actualiser','Vernieuwen'))),
+        ]),
+      ]),
+    )),
+  );
+
+  Widget _hero(BuildContext context, HomeMovie? featured) {
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(26),
+        gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight,
+          colors: [Color(0xFF25114E), Color(0xFF111A3B), Color(0xFF0B1020)]),
+        border: Border.all(color: const Color(0xFF514280))),
+      child: Stack(children: [
+        if (featured != null && webUri(featured.poster) != null)
+          PositionedDirectional(end: 0, top: 0, bottom: 0, width: 180,
+            child: Image.network(featured.poster, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
+        if (featured != null)
+          Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+            begin: AlignmentDirectional.centerStart, end: AlignmentDirectional.centerEnd,
+            colors: const [Color(0xFF121435), Color(0xF5121435), Color(0x22121435)], stops: const [0, .56, 1])))),
+        Padding(padding: const EdgeInsets.all(21), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const BrandMark(size: 60),
+          const SizedBox(height: 14),
+          Text(featured?.title ?? t(lang,'stories'), maxLines: 3, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 30, height: 1.05, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 10),
+          Text(sourceConfigured ? (featured != null && featured.rating.isNotEmpty ? '★ ${featured.rating}' : t(lang,'storySub'))
+            : txt('Add an authorized playlist to start watching.', 'أضف قائمة تشغيل مصرح بها للبدء.',
+              'Ajoutez une liste autorisée pour commencer.', 'Voeg een toegestane afspeellijst toe.'),
+            style: const TextStyle(color: Colors.white70)),
+          const SizedBox(height: 17),
+          FilledButton.icon(onPressed: featured != null ? () => play(context, featured)
+            : sourceConfigured ? () => openTab(1) : openDevice ?? openSettings,
+            icon: Icon(sourceConfigured ? Icons.play_arrow_rounded : Icons.playlist_add_rounded),
+            label: Text(sourceConfigured ? t(lang, 'watch') : txt('Add playlist','إضافة قائمة','Ajouter une liste','Lijst toevoegen'))),
+        ])),
+      ]),
     );
   }
 
-  Widget _tile(
-    String title,
-    IconData icon,
-    List<Color> colors,
-    VoidCallback onTap,
-  ) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(24),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          gradient: LinearGradient(colors: colors),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 36),
-            const Spacer(),
-            Text(
-              title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget _tile(String title, IconData icon, Color accent, VoidCallback onTap) => InkWell(
+    onTap: onTap, borderRadius: BorderRadius.circular(18),
+    focusColor: accent.withOpacity(.22),
+    child: Container(padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(18),
+        color: const Color(0xFF141A32), border: Border.all(color: accent.withOpacity(.36))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, size: 31, color: accent),
+        const Spacer(),
+        Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+      ])),
+  );
 }
 
 class CategoryGrid extends StatefulWidget {
@@ -2799,11 +2899,13 @@ class _VodPlayerPageState extends State<VodPlayerPage> {
 class SettingsPage extends StatefulWidget {
   final String lang;
   final ValueChanged<String> onLangChanged;
+  final String? initialSource;
 
   const SettingsPage({
     super.key,
     required this.lang,
     required this.onLangChanged,
+    this.initialSource,
   });
 
   @override
@@ -2817,6 +2919,11 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     lang = widget.lang;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.initialSource == 'm3u') _m3uDialog();
+      if (widget.initialSource == 'xtream') _xtreamDialog();
+    });
   }
 
   Future<void> _m3uDialog() async {
@@ -3068,7 +3175,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 3.0 • PRO'),
+              subtitle: const Text('Version 4.1 • PRO'),
             ),
           ],
         ),
