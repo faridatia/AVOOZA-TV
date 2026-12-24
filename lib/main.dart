@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'playlist.dart';
 import 'pro.dart';
 import 'startup.dart';
+import 'pairing.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -753,9 +754,45 @@ class _HomeShellState extends State<HomeShell> {
     return _refreshSource();
   }
 
+  Future<bool> _pairViaWebsite() async {
+    final origin = PairingApi.origin;
+    if (origin == null) return configured;
+    final selected = await Navigator.push<LinkedSource>(context, MaterialPageRoute(builder: (_) =>
+      PairingPage(lang: widget.lang, origin: origin, replacesSource: configured)));
+    if (!mounted || selected == null) return configured;
+    final prior = <String,String>{};
+    try {
+      for (final key in SourceStore.keys) { prior[key] = await SourceStore.get(key); }
+      if (selected.type == 'm3u') {
+        await SourceStore.put('m3u_url', selected.url);
+        await SourceStore.clearXtream();
+      } else {
+        await SourceStore.put('xtream_server', selected.server);
+        await SourceStore.put('xtream_username', selected.username);
+        await SourceStore.put('xtream_password', selected.password);
+        await SourceStore.remove('m3u_url');
+      }
+    } catch (_) {
+      if (prior.length == SourceStore.keys.length) {
+        try {
+          for (final entry in prior.entries) {
+            if (entry.value.isEmpty) { await SourceStore.remove(entry.key); }
+            else { await SourceStore.put(entry.key, entry.value); }
+          }
+        } catch (_) { /* Existing settings can be inspected and re-entered manually. */ }
+      }
+      PlaylistCache.clear();
+      await _refreshSource();
+      throw const FormatException('source import failed');
+    }
+    PlaylistCache.clear();
+    return _refreshSource();
+  }
+
   Future<void> _device() async {
     await Navigator.push(context, MaterialPageRoute(builder: (_) =>
-      DeviceSetupPage(lang: widget.lang, configured: configured, onAddSource: _sourceSettings)));
+      DeviceSetupPage(lang: widget.lang, configured: configured, onAddSource: _sourceSettings,
+        onPair: PairingApi.origin == null ? null : _pairViaWebsite)));
   }
 
   void _select(int i) => setState(() { index = i; visited.add(i); });
@@ -764,7 +801,8 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     if (checking) return BrandedSplash(lang: widget.lang);
     if (showSetup) return DeviceSetupPage(lang: widget.lang, configured: configured,
-      onAddSource: _sourceSettings, onContinue: () => setState(() => showSetup = false));
+      onAddSource: _sourceSettings, onPair: PairingApi.origin == null ? null : _pairViaWebsite,
+      onContinue: () => setState(() => showSetup = false));
     final wide = MediaQuery.sizeOf(context).width >= 850;
     final pages = [
       HomePage(
@@ -3175,7 +3213,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 4.1 • PRO'),
+              subtitle: const Text('Version 4.2 • PRO'),
             ),
           ],
         ),
