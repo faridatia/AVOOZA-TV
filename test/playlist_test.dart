@@ -1,0 +1,77 @@
+import 'package:flutter_test/flutter_test.dart';
+import '../lib/playlist.dart';
+
+void main() {
+  final base = Uri.parse('https://example.com/get.php');
+  test('preserves HTTPS, titles containing commas, groups and relative URLs', () {
+    final entries = parsePlaylist('''
+#EXTM3U
+#EXTINF:-1 group-title="Belgium, NL",Channel, One
+https://example.com/live/u/p/42.ts
+#EXTINF:-1 group-title="Films",Movie
+movie/u/p/43.mp4
+#EXTINF:-1 group-title="Series",Show S01E02
+/series/u/p/44.mkv
+#EXTINF:-1 group-title="Radio",Station
+http://example.com/radio.mp3
+''', base);
+    expect(entries.length, 4);
+    expect(entries[0].name, 'Channel, One');
+    expect(entries[0].group, 'Belgium, NL');
+    expect(entries[0].kind, MediaKind.live);
+    expect(entries[1].url, 'https://example.com/movie/u/p/43.mp4');
+    expect(entries[1].kind, MediaKind.movie);
+    expect(entries[2].kind, MediaKind.series);
+    expect(entries[3].kind, MediaKind.radio);
+  });
+  test('ignores malformed schemes and duplicate entries', () {
+    final entries = parsePlaylist('''
+#EXTM3U
+#EXTINF:-1,One
+https://example.com/1.ts
+#EXTINF:-1,One
+https://example.com/1.ts
+#EXTINF:-1,Bad
+file:///etc/file
+''', base);
+    expect(entries.length, 1);
+    expect(webUri('https://'), isNull);
+    expect(webUri('ftp://example.com'), isNull);
+    expect(webUri('https://example.com'), isNotNull);
+  });
+  test('does not interpret HLS segments as TV channels', () {
+    // A media playlist is a stream rather than a catalogue. It has EXTINF
+    // entries with durations; playlist catalogue typically carries groups.
+    expect(parsePlaylist('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment.ts', base), isEmpty);
+  });
+  test('handles single quotes, whitespace, groups, relative logos', () {
+    final entries = parsePlaylist("#EXTM3U\n#EXTINF:-1 group-title = 'World News' tvg-logo = '/logo.png',News\nhttps://example.com/1.ts", base);
+    expect(entries.single.group, 'World News');
+    expect(entries.single.logo, 'https://example.com/logo.png');
+  });
+  test('uses cautious category fallback and preserves provider categories', () {
+    final entries = parsePlaylist('#EXTM3U\n#EXTINF:-1,FR | Channel\nhttps://example.com/1.ts\n#EXTINF:-1,Example S01E02\nhttps://example.com/series/2.mp4', base);
+    expect(entries[0].group, 'France');
+    expect(entries[1].group, 'Example');
+  });
+  test('changes only the catalogue format at the same endpoint', () {
+    final original = Uri.parse('https://example.com/get.php?type=m3u&output=ts');
+    final preferred = preferredPlaylistUri(original);
+    expect(preferred.scheme, 'https');
+    expect(preferred.host, original.host);
+    expect(preferred.queryParameters['type'], 'm3u_plus');
+    expect(preferred.queryParameters['output'], 'ts');
+  });
+  test('classifies conventional 1x02 episode names as series', () {
+    final entries = parsePlaylist('#EXTM3U\n#EXTINF:-1,Show 1x02\nhttps://example.com/episode.mp4', base);
+    expect(entries.single.kind, MediaKind.series);
+    expect(entries.single.group, 'Show');
+  });
+  test('preserves repeated query parameters in an enriched variant', () {
+    final uri = Uri.parse('https://example.com/get.php?type=m3u&token=a&token=b');
+    expect(preferredPlaylistUri(uri).queryParametersAll['token'], ['a', 'b']);
+  });
+  test('rejects lowercase HLS catalogue input', () {
+    expect(parsePlaylist('#EXTM3U\n#ext-x-targetduration:6\n#EXTINF:6,\nsegment.ts', base), isEmpty);
+  });
+}
