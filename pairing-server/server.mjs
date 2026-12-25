@@ -69,6 +69,7 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
     prune();
     const path = req.url?.split('?')[0];
     try {
+      if (req.method === 'GET' && path === '/healthz') return json(res,200,{service:'avooza-player-pairing',api_version:1});
       if (req.method === 'GET' && ['/pair','/pair.js','/pair.css'].includes(path)) {
         const name = path === '/pair' ? 'pair.html' : path.slice(1);
         const data = await readFile(new URL(name, import.meta.url));

@@ -170,5 +170,48 @@ file:///etc/file
     expect(index['generic one'],isEmpty);
     expect(providerStreamId(src,const PlaylistEntry('My Show S01E01','https://example.test/series/u/p/42.mp4','Series','',MediaKind.series)),isNull);
   });
+  test('Majestic channels do not appear in film hero, even when provider says films',(){
+    final entries=parsePlaylist('''
+#EXTM3U
+#EXTINF:-1 group-title="Films",Majestic | Action
+https://example.test/u/p/1
+#EXTINF:-1 group-title="Cinema",Majestic | Arabic
+https://example.test/movie/u/p/2.ts
+#EXTINF:-1 group-title="Films",Majestic | Cinema
+https://example.test/u/p/3.m3u8
+#EXTINF:-1 group-title="Films" tvg-logo="/new-film.jpg",New Film [2026]
+https://example.test/movie/u/p/4.mp4
+#EXTINF:-1 group-title="Films",The Majestic [2001]
+https://example.test/movie/u/p/5.mp4
+#EXTINF:-1 group-title="Series",Example Show S01E01
+https://example.test/series/u/p/6.mkv
+''',base);
+    expect(entries.take(3).map((e)=>e.kind),[MediaKind.live,MediaKind.live,MediaKind.live]);
+    expect(latestLocalEntries((entries,MediaKind.movie)).map((e)=>e.name),['New Film [2026]','The Majestic [2001]']);
+    expect(latestLocalEntries((entries,MediaKind.series)).single.name,'Example Show S01E01');
+  });
+  test('credentials named movie or series do not accidentally become stream routes',(){
+    expect(mediaKind(Uri.parse('https://example.test/movie/password/12.ts'),'Cinema','Cinema 1'),MediaKind.live);
+    expect(mediaKind(Uri.parse('https://example.test/user/series/12.ts'),'Movies','Cinema 2'),MediaKind.live);
+    expect(mediaKind(Uri.parse('https://example.test/live/movie/series/12.ts'),'Movies','Cinema 3'),MediaKind.live);
+    expect(mediaKind(Uri.parse('https://example.test/stream/12.mp4'),'Series','Film [2020]'),MediaKind.movie);
+    expect(mediaKind(Uri.parse('https://example.test/stream/12.mp4'),'Movie Collections','Film'),MediaKind.movie);
+    expect(mediaKind(Uri.parse('https://example.test/stream/12'),'Movies','Channel',declaredType:'live'),MediaKind.live);
+  });
+  test('home takes the poster-bearing films rather than first blank entries',(){
+    final entries=[for(var i=0;i<30;i++)PlaylistEntry('Blank $i','https://example.test/$i','Films','',MediaKind.movie),
+      const PlaylistEntry('A movie','https://example.test/31','Films','https://example.test/a.jpg',MediaKind.movie),
+      const PlaylistEntry('B movie','https://example.test/32','Films','https://example.test/b.jpg',MediaKind.movie),
+      const PlaylistEntry('C movie','https://example.test/33','Films','https://example.test/c.jpg',MediaKind.movie)];
+    expect(latestLocalEntries((entries,MediaKind.movie)).take(3).map((e)=>e.name),['A movie','B movie','C movie']);
+  });
+  test('series home excludes movie collection categories but retains true episodes',(){
+    const entries=[
+      PlaylistEntry('Superman','https://example.test/series/u/p/1.mp4','Movie Collections','',MediaKind.series),
+      PlaylistEntry('Example Show S01E01','https://example.test/series/u/p/2.mp4','Series','https://example.test/show.jpg',MediaKind.series),
+    ];
+    expect(latestLocalEntries((entries,MediaKind.series)).single.name,'Example Show S01E01');
+  });
+
 }
 

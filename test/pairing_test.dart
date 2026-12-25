@@ -51,4 +51,21 @@ void main() {
     addTearDown(api.close);
     await expectLater(api.start(deviceId:'A2-3T-BE-5Z'),throwsFormatException);
   });
+  test('pair start reports missing API rather than an expired code', () async {
+    final api=PairingApi(Uri.parse('https://link.example.test'),client:MockClient((_)async=>http.Response('',404)));
+    addTearDown(api.close);
+    await expectLater(api.start(deviceId:'A2-3T-BE-5Z'),throwsA(isA<PairingFailure>().having((e)=>e.kind,'kind','endpoint')));
+  });
+  test('pairing rejects redirects and shows a sanitized certificate failure', () async {
+    final redirect=PairingApi(Uri.parse('https://link.example.test'),client:MockClient((req)async{
+      expect(req.followRedirects,isFalse);
+      return http.Response('',302,headers:{'location':'http://example.test/'});
+    }));
+    addTearDown(redirect.close);
+    await expectLater(redirect.start(deviceId:'A2-3T-BE-5Z'),throwsA(isA<PairingFailure>().having((e)=>e.kind,'kind','redirect')));
+    final tls=PairingApi(Uri.parse('https://link.example.test'),client:MockClient((_)async=>throw http.ClientException('certificate verify failed: private URL')));
+    addTearDown(tls.close);
+    await expectLater(tls.start(deviceId:'A2-3T-BE-5Z'),throwsA(isA<PairingFailure>().having((e)=>e.toString(),'safe status','tls')));
+  });
+
 }

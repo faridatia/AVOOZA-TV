@@ -63,6 +63,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('SECRET-TEST'), findsNothing);
     expect(find.text('A2-3T-BE-5Z'), findsOneWidget);
+    expect(find.text('Website not connected'),findsOneWidget);
     expect(find.byTooltip('Show key'), findsNothing);
     await tester.ensureVisible(find.text('M3U URL'));
     await tester.tap(find.text('M3U URL'));
@@ -213,5 +214,18 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(),isNull);
   });
+  test('provider Home does not promote Majestic or blanks ahead of poster-bearing movies',(){
+    final movies=parseHomeMovies(([
+      {'stream_id':1,'name':'Majestic | Action','added':'999'},
+      for(var i=0;i<20;i++){'stream_id':i+2,'name':'Blank $i'},
+      {'stream_id':30,'name':'Actual Film','cover':'/film.jpg'},
+    ],'https://example.test/'));
+    expect(movies.first.name,'Actual Film');
+    expect(movies.any((e)=>e.name.contains('Majestic')),isFalse);
+    final home=HomeCatalogue.fromMovies(const [HomeMovie('Blank','','https://example.test/1'),
+      HomeMovie('Actual Film','https://example.test/film.jpg','https://example.test/2')]);
+    expect(home.movies.first.title,'Actual Film');
+  });
+
 }
 

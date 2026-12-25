@@ -39,6 +39,8 @@ test('single-use authenticated pairing, expiry, cancellation and source validati
     now+=301000;
     assert.equal((await post('/v1/pair/status',{},third.poll_token)).code,404);
     assert.equal((await post('/v1/pair/claim',{device_id,code:third.code,source})).code,404);
+    const health=await fetch(base+'/healthz'); assert.equal(health.status,200);
+    assert.deepEqual(await health.json(),{service:'avooza-player-pairing',api_version:1});
     const page=await fetch(base+'/pair'); assert.equal(page.status,200);
     assert.match(await page.text(),/Connect your player/);
     const fourth=(await post('/v1/pair/start',{device_id})).value;

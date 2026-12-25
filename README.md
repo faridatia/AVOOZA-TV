@@ -104,3 +104,10 @@ https://www.revenuecat.com/docs/getting-started/making-purchases
 - PRO details show the configured plans, trial terms and subscription management.
   The planned prices remain EUR 5/year and EUR 10/lifetime; actual store pricing
   and trial service deployment are still required.
+
+
+## 5.3 — Catalogue accuracy and HTTPS pairing diagnostics
+- Identify the Majestic channel bouquet as Live TV despite misleading cinema groups; don't mistake credential path segments for media routes. Prefer explicit routes/metadata and require episode evidence for ambiguous series. Film collections are not featured as TV shows.
+- Home ranks actual provider poster candidates before blank cards. Within each ranked class provider dates govern order; mixed dates are labelled as playlist content. Image checks, caching and bounded lazy fallbacks remain unchanged. Actual artwork depends on the authorized source.
+- Device setup identifies when a real HTTPS pairing site is not configured. For a deployed service, show the full /pair URL, open/copy controls and sanitized TLS, missing API, redirect and rate-limit errors. No certificate bypass, fake activation code or automatic HTTP downgrade.
+- Pairing service includes /healthz for deployment verification. No service is deployed by this build; use the verified final HTTPS origin in AVOOZA_PAIRING_ORIGIN and follow pairing-server/README.md. The 15-day trial remains preview information until the production service and billing are configured.

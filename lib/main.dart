@@ -594,7 +594,7 @@ class SeriesItem {
 Object? decodeProviderJson(Uint8List bytes)=>jsonDecode(utf8.decode(bytes,allowMalformed:true));
 bool declaredVod(Map row) {
   final kind=(row['stream_type']??row['type']??'').toString().toLowerCase();
-  return !const {'live','radio','channel','tv'}.contains(kind);
+  return !const {'live','radio','channel','tv'}.contains(kind)&&!brandedFilmChannel(row['name']?.toString()??'');
 }
 List<MovieItem> parseMovieItems((List<dynamic>,String) input) {
   final base=Uri.parse(input.$2);
@@ -609,23 +609,20 @@ List<SeriesItem> parseSeriesItems((List<dynamic>,String) input) {
 
 /// Retain only the newest 12 records without constructing an entire catalogue
 /// on the UI isolate. Recency comes from the provider, not guesses.
-List<Map> latestProviderRows(List<dynamic> data,{required bool series}) {
-  final selected=<(Map,int)>[];
-  final undated=<Map>[];
-  for(final row in data.whereType<Map>()){
-    if(!declaredVod(row)||(int.tryParse(row[series?'series_id':'stream_id']?.toString()??'')??0)<=0)continue;
-    final added=int.tryParse((series?(row['last_modified']??row['added']):row['added'])?.toString()??'')??0;
-    if(added<=0){if(undated.length<12)undated.add(row);continue;}
-    if(selected.length>=12&&added<=selected.last.$2)continue;
-    selected.add((row,added));selected.sort((a,b)=>b.$2.compareTo(a.$2));
-    if(selected.length>12)selected.removeLast();
-  }
-  return selected.isEmpty?undated:selected.map((x)=>x.$1).toList();
+List<Map> latestProviderRows(List<dynamic> data,{required bool series,required Uri base}) {
+  final rows=data.whereType<Map>().where((row)=>declaredVod(row)&&
+    (int.tryParse(row[series?'series_id':'stream_id']?.toString()??'')??0)>0&&
+    (!series||!filmCollectionGroup((row['category_name']??row['group_title']??'').toString()))).toList();
+  final art=<Map,List<String>>{};
+  Iterable<String> images(Map row)=>art.putIfAbsent(row,()=>artworkUrls(base,[row['poster'],row['poster_path'],row['cover'],
+    row['cover_big'],row['movie_image'],row['stream_icon'],row['thumbnail'],row['image'],row['images']]));
+  return featuredEntries(rows,title:(row)=>row['name']?.toString()??'',
+    added:(row)=>int.tryParse((series?(row['last_modified']??row['added']):row['added'])?.toString()??'')??0,artwork:images);
 }
 List<MovieItem> parseHomeMovies((List<dynamic>,String) input)=>
-  parseMovieItems((latestProviderRows(input.$1,series:false),input.$2));
+  parseMovieItems((latestProviderRows(input.$1,series:false,base:Uri.parse(input.$2)),input.$2));
 List<SeriesItem> parseHomeSeries((List<dynamic>,String) input)=>
-  parseSeriesItems((latestProviderRows(input.$1,series:true),input.$2));
+  parseSeriesItems((latestProviderRows(input.$1,series:true,base:Uri.parse(input.$2)),input.$2));
 
 Map<String,List<String>> parseProviderLogoIndex((Uint8List,String) data) {
   final source=Uri.parse(data.$2);
@@ -894,10 +891,9 @@ class HomeCatalogue {
   final bool dated;
   const HomeCatalogue(this.movies, this.dated);
   static HomeCatalogue fromMovies(List<HomeMovie> items) {
-    final dated = items.any((item) => item.added > 0);
-    final list = dated ? items.where((item) => item.added > 0).toList() : List<HomeMovie>.from(items);
-    if (dated) list.sort((a, b) => b.added.compareTo(a.added));
-    final selected=list.take(12).toList();
+    final selected=featuredEntries(items,title:(item)=>item.title,added:(item)=>item.added,
+      artwork:(item)=>[item.poster,...item.artworkAlternatives]);
+    final dated=selected.isNotEmpty&&selected.every((item)=>item.added>0);
     final generic=genericArtwork(selected.map((m)=>(m.title,[m.poster,...m.artworkAlternatives])));
     return HomeCatalogue(selected.map((m){
       final art=[m.poster,...m.artworkAlternatives]
@@ -3872,7 +3868,7 @@ class _SettingsPageState extends State<SettingsPage> {
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 5.2 • PRO'),
+              subtitle: const Text('Version 5.3 • PRO'),
             ),
           ],
         ),

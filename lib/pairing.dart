@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'startup.dart' show setupText, DeviceIdentity;
 
 Uri? pairingOrigin(String value) {
@@ -65,14 +66,30 @@ class PairingApi {
       if (token != null) 'Authorization':'Bearer $token',
     });
     req.body = jsonEncode(data);
-    final response = await _client.send(req).timeout(const Duration(seconds: 12));
-    final result = await http.Response.fromStream(response).timeout(const Duration(seconds: 12));
-    if (result.statusCode == 404) throw const PairingExpired();
-    if (result.statusCode < 200 || result.statusCode >= 300) throw const FormatException('pairing unavailable');
-    final json = jsonDecode(result.body);
-    if (json is! Map<String, dynamic>) throw const FormatException('invalid response');
-    return json;
+    try {
+      final response = await _client.send(req).timeout(const Duration(seconds: 12));
+      final result = await http.Response.fromStream(response).timeout(const Duration(seconds: 12));
+      if (result.statusCode == 404 && route != '/v1/pair/start') throw const PairingExpired();
+      if (result.statusCode == 404) throw const PairingFailure('endpoint');
+      if (result.statusCode >= 300 && result.statusCode < 400) throw const PairingFailure('redirect');
+      if (result.statusCode == 429) throw const PairingFailure('rate');
+      if (result.statusCode < 200 || result.statusCode >= 300) throw const PairingFailure('server');
+      final json = jsonDecode(result.body);
+      if (json is! Map<String, dynamic>) throw const PairingFailure('endpoint');
+      return json;
+    } on PairingExpired { rethrow; }
+      on PairingFailure { rethrow; }
+      on TimeoutException { throw const PairingFailure('timeout'); }
+      on FormatException { throw const PairingFailure('endpoint'); }
+      catch (e) {
+        final diagnostic=e.toString().toLowerCase(); // classify locally; never display raw exception or URL
+        if(diagnostic.contains('certificate')||diagnostic.contains('handshake')||diagnostic.contains('ssl')||diagnostic.contains('tls')){
+          throw const PairingFailure('tls');
+        }
+        throw const PairingFailure('network');
+      }
   }
+
   Future<LinkSession> start({required String deviceId}) async {
     if (!DeviceIdentity.validPublicId(deviceId)) throw const FormatException('invalid device ID');
     final obj = await _post('/v1/pair/start', data:{'device_id':deviceId});
@@ -95,6 +112,12 @@ class PairingApi {
     try { await _post('/v1/pair/cancel', token: session.pollToken); } catch (_) {}
   }
   void close() => _client.close();
+}
+
+class PairingFailure implements Exception {
+  final String kind;
+  const PairingFailure(this.kind);
+  @override String toString()=>kind;
 }
 
 class PairingExpired implements Exception {
@@ -141,6 +164,8 @@ class _PairingPageState extends State<PairingPage> {
       if (!mounted || generation != attempt) { await api.cancel(linked); return; }
       setState(() => session = linked);
       timer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
+    } on PairingFailure catch (e) {
+      if (mounted && generation == attempt) setState(() => issue = e.kind);
     } catch (_) {
       if (mounted && generation == attempt) setState(() => issue = 'failed');
     } finally {
@@ -166,6 +191,8 @@ class _PairingPageState extends State<PairingPage> {
       if (!mounted || generation != attempt) return;
       timer?.cancel();
       setState(() { session = null; issue = 'expired'; });
+    } on PairingFailure catch(e) {
+      if (mounted && generation == attempt) setState(() => issue = e.kind);
     } catch (_) {
       if (mounted && generation == attempt) setState(() => issue = 'retrying');
     } finally {
@@ -186,10 +213,28 @@ class _PairingPageState extends State<PairingPage> {
     super.dispose();
   }
 
+  String issueText(String kind)=>switch(kind){
+    'expired'=>t('Code expired. Request a new one.','انتهت صلاحية الرمز. اطلب آخر.','Code expiré. Demandez-en un autre.','Code verlopen. Vraag een nieuwe aan.'),
+    'tls'=>t('HTTPS certificate rejected. The website administrator must fix its certificate.','تعذر التحقق من شهادة HTTPS. يجب إصلاح شهادة الموقع على الخادم.','Certificat HTTPS refusé. L’administrateur doit le corriger.','HTTPS-certificaat geweigerd. De websitebeheerder moet het herstellen.'),
+    'endpoint'=>t('Pairing API not found on the configured website. Contact AVOOZA support.','خدمة الربط غير موجودة على الموقع المحدد. تواصل مع دعم AVOOZA.','Service d’association introuvable sur ce site. Contactez AVOOZA.','Koppelservice niet gevonden op de ingestelde website. Neem contact op met AVOOZA.'),
+    'redirect'=>t('The website redirects the pairing request. Configure the final HTTPS origin.','الموقع يعيد توجيه طلب الربط. يجب ضبط عنوان HTTPS النهائي.','Le site redirige l’association. Configurez l’adresse HTTPS finale.','De website stuurt het koppelverzoek door. Stel het definitieve HTTPS-adres in.'),
+    'rate'=>t('Too many requests. Wait a minute and try again.','طلبات كثيرة. انتظر دقيقة ثم حاول.','Trop de requêtes. Réessayez dans une minute.','Te veel verzoeken. Probeer over een minuut opnieuw.'),
+    'timeout'=>t('Website connection timed out. Try again.','انتهت مهلة الاتصال بالموقع. حاول مجدداً.','Délai de connexion dépassé. Réessayez.','Verbinding met website duurde te lang. Probeer opnieuw.'),
+    _=>t('Website connection unavailable. Manual playlist setup is still available.','الاتصال بالموقع غير متاح؛ يمكن إضافة القائمة يدوياً.','Connexion au site indisponible. L’ajout manuel reste possible.','Websiteverbinding niet beschikbaar. Handmatig toevoegen blijft mogelijk.'),
+  };
+  Future<void> openWebsite(Uri url) async {
+    try {
+      if(!await launchUrl(url,mode:LaunchMode.externalApplication))throw const FormatException('unavailable');
+    }catch(_){
+      if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(t('Could not open browser. Copy the website address instead.','تعذر فتح المتصفح. انسخ عنوان الموقع.','Impossible d’ouvrir le navigateur. Copiez l’adresse.','Browser openen mislukt. Kopieer het websiteadres.'))));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = session;
     final incoming = delivered;
+    final website=widget.origin.resolve('/pair');
     return Scaffold(
       appBar: AppBar(title: Text(t('Website pairing','الربط عبر الموقع','Association web','Website koppelen'))),
       body: SafeArea(child: Center(child: ConstrainedBox(
@@ -218,7 +263,13 @@ class _PairingPageState extends State<PairingPage> {
               child: QrImageView(data: active.qr(widget.origin).toString(), version: QrVersions.auto,
                 size: 200, backgroundColor: Colors.white))),
             const SizedBox(height: 14),
-            Text(widget.origin.host, textAlign: TextAlign.center),
+            SelectableText(website.toString(),textAlign: TextAlign.center,textDirection:TextDirection.ltr),
+            Wrap(alignment:WrapAlignment.center,children:[
+              TextButton.icon(onPressed:()=>openWebsite(active.qr(widget.origin)),icon:const Icon(Icons.open_in_browser),
+                label:Text(t('Open website','فتح الموقع','Ouvrir le site','Website openen'))),
+              TextButton.icon(onPressed:()=>Clipboard.setData(ClipboardData(text:website.toString())),icon:const Icon(Icons.copy_rounded),
+                label:Text(t('Copy website address','نسخ عنوان الموقع','Copier l’adresse','Websiteadres kopiëren'))),
+            ]),
             const SizedBox(height: 7),
             Text('Device ID',textAlign:TextAlign.center,style:const TextStyle(color:Colors.white70)),
             SelectableText(active.deviceId,textDirection:TextDirection.ltr,textAlign:TextAlign.center,
@@ -235,9 +286,7 @@ class _PairingPageState extends State<PairingPage> {
                 textAlign: TextAlign.center),
           ],
           if (issue != null) Padding(padding: const EdgeInsets.symmetric(vertical: 14),
-            child: Text(issue == 'expired'
-              ? t('Code expired. Request a new one.','انتهت صلاحية الرمز. اطلب آخر.','Code expiré. Demandez-en un autre.','Code verlopen. Vraag een nieuwe aan.')
-              : t('Connection unavailable. Try again.','الاتصال غير متاح. حاول مجدداً.','Connexion indisponible. Réessayez.','Verbinding niet beschikbaar. Probeer opnieuw.'),
+            child: Text(issueText(issue!),
               textAlign: TextAlign.center)),
           if (incoming == null && !starting) OutlinedButton(onPressed: _begin,
             child: Text(t('New link code','رمز ربط جديد','Nouveau code','Nieuwe code'))),

@@ -183,28 +183,29 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           return Column(children: [
             credential('Device ID', snap.data!.id),
-            Text(widget.onPair == null
-              ? txt('The 8-digit activation code will be available when website linking launches.',
-                  'رمز الربط المكوّن من 8 أرقام سيكون متاحاً بعد إطلاق الموقع.',
-                  'Le code à 8 chiffres sera disponible au lancement du site.',
-                  'De 8-cijferige code is beschikbaar zodra de website live is.')
-              : txt('Open website linking to generate your 8-digit code.',
+            if(widget.onPair!=null)Text(txt('Open website linking to generate your 8-digit code.',
                   'افتح الربط عبر الموقع لإنشاء رمز من 8 أرقام.',
                   'Ouvrez l’association web pour générer votre code à 8 chiffres.',
                   'Open websitekoppeling voor je 8-cijferige code.'),
-              textAlign: TextAlign.center, style: const TextStyle(color:Colors.white70)),
+              textAlign:TextAlign.center,style:const TextStyle(color:Colors.white70)),
           ]);
         }),
-        Text(widget.onPair == null
-          ? txt('Local identifiers. Website pairing will be enabled after the service launches.',
-            'معرّفات محلية. سيُفعّل الربط بعد إطلاق خدمة الموقع.',
-            'Identifiants locaux. L’association sera activée après le lancement.',
-            'Lokale ID’s. Koppeling wordt na de lancering geactiveerd.')
-          : txt('Local identifiers. Use a separate temporary QR code to link online.',
-            'معرّفات محلية. استعمل رمز QR مؤقتاً منفصلاً للربط.',
-            'Identifiants locaux. Utilisez un code QR temporaire distinct.',
-            'Lokale ID’s. Gebruik een aparte tijdelijke QR-code.'),
-          style: const TextStyle(fontSize: 12, color: Colors.white70)),
+        if(widget.onPair==null) Container(
+          margin:const EdgeInsets.only(top:12),padding:const EdgeInsets.all(14),
+          decoration:BoxDecoration(color:const Color(0xFF171D36),borderRadius:BorderRadius.circular(14)),
+          child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            const Icon(Icons.lock_outline,color:Colors.amber),const SizedBox(width:10),
+            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(txt('Website not connected','الموقع غير مربوط','Site non connecté','Website niet gekoppeld'),
+                style:const TextStyle(fontWeight:FontWeight.w700)),
+              const SizedBox(height:5),
+              Text(txt('The activation service needs a deployed HTTPS website. M3U and Xtream setup work without website linking.',
+                'خدمة تفعيل الجهاز تحتاج إلى موقع مستضاف بشهادة HTTPS صالحة. يمكنك إضافة M3U وXtream مباشرة.',
+                'L’activation nécessite un site HTTPS déployé. L’ajout M3U et Xtream reste disponible.',
+                'Activering vereist een werkende HTTPS-website. M3U en Xtream kunnen rechtstreeks worden toegevoegd.'),
+                style:const TextStyle(color:Colors.white70)),
+            ])),
+          ])),
         const SizedBox(height: 23),
         Row(children: [
           Icon(configured ? Icons.check_circle_outline : Icons.info_outline,
@@ -224,7 +225,7 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
           icon: const Icon(Icons.qr_code_rounded),
           label: Text(widget.onPair != null
             ? txt('Link via website','الربط عبر الموقع','Associer via le site','Koppelen via website')
-            : txt('Website linking · coming soon','الربط بالموقع · قريباً','Association web · bientôt','Website koppelen · binnenkort'))),
+            : txt('Website linking · unavailable','الربط بالموقع · غير متاح','Association web · indisponible','Website koppelen · niet beschikbaar'))),
         const SizedBox(height: 8),
         TextButton(onPressed: busy ? null : (widget.onContinue ?? () => Navigator.pop(context)),
           child: Text(configured ? txt('Continue','متابعة','Continuer','Doorgaan')
@@ -234,3 +235,4 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
     )))),
   );
 }
+

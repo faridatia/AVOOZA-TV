@@ -74,32 +74,62 @@ String seriesTitleKey(String title)=>seriesTitle(title).trim().toLowerCase().rep
 String providerSeriesTitleKey(String title)=>seriesTitleKey(title).replaceFirst(
   RegExp(r'^\s*\[?(?:ar|en|fr|nl|de|es|it|tr|be|ma|us|uk|ru|rus|pt|pl|al|srb)\]?\s*[:|_-]\s*'),'').trim();
 
-/// Explicit stream routes and live groups outrank episode-like channel names.
-MediaKind mediaKind(Uri uri, String group, String name) {
-  final path=uri.path.toLowerCase(),text=group.toLowerCase();
-  final radio=RegExp(r'\b(radio|music|quran|coran|audio)\b').hasMatch(text) ||
-      text.contains('راديو') || text.contains('قرآن') ||
-      RegExp(r'\.(mp3|aac|ogg|flac)$').hasMatch(path);
-  if(path.contains('/series/'))return MediaKind.series;
-  if(path.contains('/movie/'))return MediaKind.movie;
-  if(path.contains('/live/'))return radio?MediaKind.radio:MediaKind.live;
+// Recognize the provider's channel bouquet, not films whose title happens
+// to contain the word Majestic. The pipe separates its brand and channel.
+bool brandedFilmChannel(String name)=>RegExp(r'(?:^|[|:])\s*majestic\s*\|\s*\S',caseSensitive:false).hasMatch(name);
+final _filmCollection=RegExp(r'\b(?:film|movie|cinema|cinéma)\s+(?:collections?|sagas?|series)\b|\b(?:collections?|sagas?|box[- ]?sets?)\b',caseSensitive:false);
+bool filmCollectionGroup(String group)=>_filmCollection.hasMatch(group)||group.contains('سلسلة أفلام');
+final _releaseYear=RegExp(r'\b(?:19|20)\d{2}\b');
+final _liveName=RegExp(r'\b(?:24\s*[x/]\s*7|\d{1,2}x\d)\b',caseSensitive:false);
+final _liveGroup=RegExp(r'\b(live|channels?|chaînes?|zenders?|television)\b');
+final _seriesGroup=RegExp(r'\b(series?|séries?|tv[- ]shows?|seasons?)\b');
+final _movieGroup=RegExp(r'\b(vod|movies?|films?|cinema|cinéma)\b');
+final _radioGroup=RegExp(r'\b(radio|music|quran|coran|audio)\b');
+
+// A username/password can itself be "movie", "series" or "live". Read
+// the route rather than searching every credential/path segment.
+String? explicitMediaRoute(Uri uri){
+  final parts=uri.pathSegments;
+  const routes={'live','movie','series'};
+  if(parts.length>=4&&routes.contains(parts[parts.length-4].toLowerCase()))return parts[parts.length-4].toLowerCase();
+  if(parts.isNotEmpty&&routes.contains(parts.first.toLowerCase())&&parts.length==2)return parts.first.toLowerCase();
+  return null;
+}
+
+/// Strong stream/type evidence wins over genre text. A movie channel is live,
+/// and a collection of films is not automatically an episodic TV show.
+MediaKind mediaKind(Uri uri, String group, String name,{String declaredType=''}) {
+  final path=uri.path.toLowerCase(),text=group.toLowerCase(),hint=declaredType.trim().toLowerCase();
+  final radio=_radioGroup.hasMatch(text)||text.contains('راديو')||text.contains('قرآن')||
+      RegExp(r'\.(mp3|aac|ogg|flac)$').hasMatch(path)||hint=='radio';
+  final route=explicitMediaRoute(uri);
+  if(brandedFilmChannel(name))return MediaKind.live;
+  if(route=='live'||const {'live','channel','tv'}.contains(hint))return radio?MediaKind.radio:MediaKind.live;
+  if(route=='movie')return MediaKind.movie;
+  if(route=='series')return MediaKind.series;
   if(radio)return MediaKind.radio;
-  if(RegExp(r'\b(live|channels?|chaînes?|zenders?)\b').hasMatch(text)||text.contains('قنوات'))return MediaKind.live;
-  final seriesGroup=text.contains('مسلسلات')||
-      RegExp(r'\b(series?|séries?|tv[- ]shows?|seasons?)\b').hasMatch(text);
-  // Known VOD grouping is reliable, but title-only inference requires a
-  // conventional marker and a genuine show title before it.
+  if(_liveGroup.hasMatch(text)||text.contains('قنوات'))return MediaKind.live;
   final videoFile=_vodExtension.hasMatch(path);
-  // A 24/7 service or an X-like channel identifier on a live-style URL
-  // is not a show, even when a provider's group is poorly labelled.
-  if(!videoFile && RegExp(r'\b(?:24\s*[x/]\s*7|\d{1,2}x\d)\b',caseSensitive:false).hasMatch(name) &&
-      !_seasonEpisode.hasMatch(name))return MediaKind.live;
-  if(seriesGroup)return MediaKind.series;
-  if(RegExp(r'\b(television|tv)\b').hasMatch(text))return MediaKind.live;
   final marker=_seasonEpisode.firstMatch(name)??(videoFile?_numericEpisode.firstMatch(name):null);
-  if(marker!=null && marker.start>0 && seriesTitle(name).isNotEmpty)return MediaKind.series;
-  if(RegExp(r'\b(vod|movies?|films?|cinema|cinéma)\b').hasMatch(text)||
-      text.contains('أفلام')||videoFile)return MediaKind.movie;
+  final episode=marker!=null&&marker.start>0;
+  final seriesGroup=_seriesGroup.hasMatch(text)||text.contains('مسلسلات');
+  final movies=_movieGroup.hasMatch(text)||text.contains('أفلام')||filmCollectionGroup(group);
+  if(!videoFile&&_liveName.hasMatch(name)&&!episode)return MediaKind.live;
+  if(hint=='movie'||hint=='vod'||hint=='film')return MediaKind.movie;
+  if(hint=='series'||hint=='episode')return MediaKind.series;
+  if(filmCollectionGroup(group)&&!_seasonEpisode.hasMatch(name))return MediaKind.movie;
+  if(episode)return MediaKind.series;
+  // MPEG-TS and bare numbered broadcaster entries commonly have country or
+  // movie-genre labels; do not promote them based on the group alone.
+  if(path.endsWith('.ts'))return MediaKind.live;
+  if(movies&&!seriesGroup)return MediaKind.movie;
+  if(seriesGroup){
+    if(_releaseYear.hasMatch(name))return MediaKind.movie;
+    if(videoFile)return MediaKind.movie; // standalone video, no episode evidence
+    return MediaKind.live; // no episode, VOD route, file or declared type
+  }
+  if(RegExp(r'\btv\b').hasMatch(text))return MediaKind.live;
+  if(videoFile||movies)return MediaKind.movie;
   return MediaKind.live;
 }
 
@@ -217,7 +247,8 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
       if (uri != null) {
         final title = name.isEmpty ? 'Untitled' : name;
         final providedGroup = group.isEmpty ? section : group;
-        final kind = mediaKind(uri, providedGroup, title);
+        final declared=['stream-type','tvg-type','media-type','type'].map((key)=>_metadataValue(artworkMetadata,key)).firstWhere((value)=>value.isNotEmpty,orElse:()=>'');
+        final kind = mediaKind(uri, providedGroup, title,declaredType:declared);
         final vod=kind==MediaKind.movie || kind==MediaKind.series;
         final fields=vod?const ['poster','tvg-poster','cover','cover-big','movie-image','image','tvg-image','stream-icon','tvg-logo','logo','icon']:
           const ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon','cover-big','movie-image','image','tvg-image','icon'];
@@ -259,29 +290,57 @@ List<PlaylistEntry> seriesRepresentatives(List<PlaylistEntry> entries) {
 }
 List<PlaylistEntry> filterSeriesEpisodes((List<PlaylistEntry>,String) input)=>
   input.$1.where((e)=>e.kind==MediaKind.series&&seriesTitleKey(e.name)==input.$2).toList();
-List<PlaylistEntry> latestLocalEntries((List<PlaylistEntry>,MediaKind) input) {
-  final dated=<PlaylistEntry>[],undated=<PlaylistEntry>[],withArt=<PlaylistEntry>[];
-  final keys=<String>{};
-  final records=input.$2==MediaKind.series?seriesRepresentatives(input.$1):input.$1;
-  for(final item in records.where((e)=>e.kind==input.$2)){
-    final title=input.$2==MediaKind.series?seriesTitleKey(item.name):item.name.trim().toLowerCase();
-    if(item.added<=0){
-      if(!keys.add(title))continue;
-      if(undated.length<12)undated.add(item);
-      if(input.$2==MediaKind.series && withArt.length<12 &&
-         [item.logo,...item.artworkAlternatives].any(possiblePosterUrl))withArt.add(item);
-      continue;
+/// Select up to twelve distinct, genuine items without downloading artwork
+/// during catalogue parsing. Source timestamps are used within each bucket.
+/// A supplied poster candidate outranks a blank card. When all are blank,
+/// preserve the dated-first behavior. A mixed dated/undated home is labelled
+/// as playlist content, not recently added content.
+List<T> featuredEntries<T>(Iterable<T> entries,{required String Function(T) title,
+    required int Function(T) added,required Iterable<String> Function(T) artwork}) {
+  final generic=genericArtwork(entries.map((item)=>(title(item),artwork(item))));
+  final buckets=List.generate(4,(_)=><T>[]);
+  final occupied=<String>{};
+  for(final item in entries){
+    final key=title(item).trim().toLowerCase();
+    final hasArt=artwork(item).any((url)=>possiblePosterUrl(url)&&!generic.contains(url));
+    final dated=added(item)>0;
+    final bucket=buckets[hasArt?(dated?0:1):(dated?2:3)];
+    if(dated){
+      // Keep at most twelve per priority class even on very large catalogues.
+      final existing=bucket.indexWhere((e)=>title(e).trim().toLowerCase()==key);
+      if(existing>=0){
+        if(added(bucket[existing])>=added(item))continue;
+        bucket.removeAt(existing);
+      }
+      if(bucket.length>=12&&added(item)<=added(bucket.last))continue;
+      bucket.add(item);bucket.sort((a,b)=>added(b).compareTo(added(a)));
+      if(bucket.length>12)bucket.removeLast();
+    }else if(bucket.length<12&&!bucket.any((e)=>title(e).trim().toLowerCase()==key)){
+      bucket.add(item);
     }
-    if(dated.length>=12&&item.added<=dated.last.added)continue;
-    dated.add(item);dated.sort((a,b)=>b.added.compareTo(a.added));
-    if(dated.length>12)dated.removeLast();
   }
-  if(dated.isNotEmpty)return dated;
-  if(input.$2==MediaKind.series){
-    final used=withArt.map((e)=>seriesTitleKey(e.name)).toSet();
-    return [...withArt,...undated.where((e)=>!used.contains(seriesTitleKey(e.name)))].take(12).toList();
+  final result=<T>[];
+  final ordered=buckets[0].isEmpty&&buckets[1].isEmpty&&buckets[2].isNotEmpty
+      ?[buckets[2]]:buckets;
+  for(final bucket in ordered){
+    for(final item in bucket){
+      if(occupied.add(title(item).trim().toLowerCase()))result.add(item);
+      if(result.length==12)return result;
+    }
   }
-  return undated;
+  return result;
+}
+List<PlaylistEntry> latestLocalEntries((List<PlaylistEntry>,MediaKind) input) {
+  final series=input.$2==MediaKind.series;
+  final records=(series?seriesRepresentatives(input.$1):input.$1).where((e)=>e.kind==input.$2&&
+    !brandedFilmChannel(e.name)&&(!series||!filmCollectionGroup(e.group))).toList();
+  String title(PlaylistEntry e)=>series?seriesTitleKey(e.name):e.name;
+  final generic=genericArtwork(records.map((e)=>(title(e),[e.logo,...e.artworkAlternatives])));
+  final selected=featuredEntries(records,title:title,added:(e)=>e.added,artwork:(e)=>[e.logo,...e.artworkAlternatives]);
+  return selected.map((e){
+    final art=[e.logo,...e.artworkAlternatives].where((url)=>possiblePosterUrl(url)&&!generic.contains(url)).toSet().toList();
+    return PlaylistEntry(e.name,e.url,e.group,art.isEmpty?'':art.first,e.kind,added:e.added,artworkAlternatives:art.skip(1).toList());
+  }).toList();
 }
 
 /// Some providers expose plain and enriched M3U variants at the same endpoint.
