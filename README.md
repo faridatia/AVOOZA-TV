@@ -65,3 +65,25 @@ https://www.revenuecat.com/docs/getting-started/making-purchases
 - Added a Settings shortcut, adaptive home tiles and searchable provider categories.
 - Added parser and UI tests. CI creates a separate debug Android project using the old com.avooza.avooza_tv ID; not a signed production update.
 - The latest Codex icon was not available. No media or credentials are bundled.
+
+
+
+## 5.1 — Poster and browsing performance
+- Separate explicit live stream routes from movies even when a provider's group
+  name contains "Movies"; prioritize the actual provider poster/cover fields.
+- Home uses up to 12 recently added films and a separate recently updated series
+  section. The film banner rotates only while Home is active. When no date exists,
+  the UI labels items as coming from the user's playlist rather than inventing dates.
+- Reject explicit logo/placeholder URLs, repeated home artwork across unrelated
+  titles, SVG and non-portrait images for film/series cards. Live channel artwork
+  and country flags are unchanged. Where the source has no usable poster, use a
+  neutral title card. No unlicensed metadata or third-party API key is bundled.
+- Keep visited tabs alive using a non-scrollable lazy PageView, debounce large
+  catalogue searches, cache parsed catalogues and failures, and perform larger
+  artwork/catalogue processing on background isolates. Images decode at smaller
+  display sizes; optional details queries stay bounded.
+- CI builds an AOT-compiled Android **profile** APK for internal speed testing.
+  Explicit AVOOZA_PREVIEW mode is allowed in debug/profile builds only; the
+  production release gate remains unchanged. This is not a Play-signed update.
+- Actual performance depends on the device, playlist size and provider network.
+  Validate on the real device with authorized credentials before publishing.

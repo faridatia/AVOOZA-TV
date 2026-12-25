@@ -22,6 +22,8 @@ import 'package:video_player/video_player.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache.maximumSizeBytes=40*1024*1024;
+  PaintingBinding.instance.imageCache.maximumSize=250;
   runApp(const AvoozaApp());
 }
 
@@ -48,7 +50,6 @@ class _AvoozaAppState extends State<AvoozaApp> {
       final p = await SharedPreferences.getInstance();
       saved = p.getString('language') ?? 'en';
     } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 650));
     if (!mounted) return;
     setState(() { lang = saved; ready = true; });
   }
@@ -541,7 +542,7 @@ class MovieItem {
   });
 
   factory MovieItem.fromJson(Map<String, dynamic> j, {Uri? base}) {
-    final images = artworkUrls(base ?? Uri(), [j['stream_icon'],j['cover_big'],j['cover'],j['poster'],j['movie_image'],j['thumbnail'],j['image'],j['images'],j['backdrop_path']]);
+    final images = artworkUrls(base ?? Uri(), [j['poster'],j['poster_path'],j['movie_image'],j['cover_big'],j['cover'],j['stream_icon'],j['thumbnail'],j['image'],j['images']]);
     return MovieItem(
       id: int.tryParse(j['stream_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Movie',
@@ -563,6 +564,7 @@ class SeriesItem {
   final String categoryId;
   final String plot;
   final String rating;
+  final int added;
 
   const SeriesItem({
     required this.id,
@@ -572,10 +574,11 @@ class SeriesItem {
     required this.categoryId,
     required this.plot,
     required this.rating,
+    this.added=0,
   });
 
   factory SeriesItem.fromJson(Map<String, dynamic> j, {Uri? base}) {
-    final images = artworkUrls(base ?? Uri(), [j['cover'],j['cover_big'],j['stream_icon'],j['poster'],j['movie_image'],j['thumbnail'],j['image'],j['images'],j['backdrop_path']]);
+    final images = artworkUrls(base ?? Uri(), [j['poster'],j['poster_path'],j['cover'],j['cover_big'],j['movie_image'],j['stream_icon'],j['thumbnail'],j['image'],j['images']]);
     return SeriesItem(
       id: int.tryParse(j['series_id']?.toString() ?? '') ?? 0,
       name: j['name']?.toString() ?? 'Series',
@@ -584,18 +587,74 @@ class SeriesItem {
       categoryId: j['category_id']?.toString() ?? '',
       plot: j['plot']?.toString() ?? '',
       rating: j['rating']?.toString() ?? '',
+      added: int.tryParse((j['last_modified']??j['added'])?.toString()??'')??0,
     );
   }
 }
 
 Object? decodeProviderJson(Uint8List bytes)=>jsonDecode(utf8.decode(bytes,allowMalformed:true));
-List<MovieItem> parseMovieItems((List<dynamic>,String) input)=>input.$1.whereType<Map>()
-  .map((e)=>MovieItem.fromJson(Map<String,dynamic>.from(e),base:Uri.parse(input.$2))).where((e)=>e.id>0).toList();
-List<SeriesItem> parseSeriesItems((List<dynamic>,String) input)=>input.$1.whereType<Map>()
-  .map((e)=>SeriesItem.fromJson(Map<String,dynamic>.from(e),base:Uri.parse(input.$2))).where((e)=>e.id>0).toList();
+bool declaredVod(Map row) {
+  final kind=(row['stream_type']??row['type']??'').toString().toLowerCase();
+  return !const {'live','radio','channel','tv'}.contains(kind);
+}
+List<MovieItem> parseMovieItems((List<dynamic>,String) input) {
+  final base=Uri.parse(input.$2);
+  return input.$1.whereType<Map>().where(declaredVod)
+    .map((e)=>MovieItem.fromJson(Map<String,dynamic>.from(e),base:base)).where((e)=>e.id>0).toList();
+}
+List<SeriesItem> parseSeriesItems((List<dynamic>,String) input) {
+  final base=Uri.parse(input.$2);
+  return input.$1.whereType<Map>().where(declaredVod)
+    .map((e)=>SeriesItem.fromJson(Map<String,dynamic>.from(e),base:base)).where((e)=>e.id>0).toList();
+}
+
+/// Retain only the newest 12 records without constructing an entire catalogue
+/// on the UI isolate. Recency comes from the provider, not guesses.
+List<Map> latestProviderRows(List<dynamic> data,{required bool series}) {
+  final selected=<(Map,int)>[];
+  final undated=<Map>[];
+  for(final row in data.whereType<Map>()){
+    if(!declaredVod(row)||(int.tryParse(row[series?'series_id':'stream_id']?.toString()??'')??0)<=0)continue;
+    final added=int.tryParse((series?(row['last_modified']??row['added']):row['added'])?.toString()??'')??0;
+    if(added<=0){if(undated.length<12)undated.add(row);continue;}
+    if(selected.length>=12&&added<=selected.last.$2)continue;
+    selected.add((row,added));selected.sort((a,b)=>b.$2.compareTo(a.$2));
+    if(selected.length>12)selected.removeLast();
+  }
+  return selected.isEmpty?undated:selected.map((x)=>x.$1).toList();
+}
+List<MovieItem> parseHomeMovies((List<dynamic>,String) input)=>
+  parseMovieItems((latestProviderRows(input.$1,series:false),input.$2));
+List<SeriesItem> parseHomeSeries((List<dynamic>,String) input)=>
+  parseSeriesItems((latestProviderRows(input.$1,series:true),input.$2));
+
+Map<String,List<String>> parseProviderLogoIndex((Uint8List,String) data) {
+  final source=Uri.parse(data.$2);
+  final entries=parsePlaylist(utf8.decode(data.$1,allowMalformed:true),source);
+  final logos=<String,List<String>>{};
+  for(final e in entries){
+    if(![MediaKind.live,MediaKind.movie].contains(e.kind)||e.logo.isEmpty)continue;
+    final id=providerStreamId(source,e);
+    if(id==null)continue;
+    final key='${e.kind.name}:$id';
+    logos[key]=[...?(logos[key]),e.logo,...e.artworkAlternatives].toSet().take(12).toList();
+    if(logos.length>=100000)break;
+  }
+  return logos;
+}
+
+List<(String,String,String,List<String>)> parseLiveRows((List<dynamic>,String) input){
+  final base=Uri.parse(input.$2);
+  return input.$1.whereType<Map>().where((m)=>(int.tryParse(m['stream_id']?.toString()??'')??0)>0).map((m){
+    final id=m['stream_id'].toString();
+    final logos=artworkUrls(base,[m['stream_icon'],m['logo'],m['tvg_logo'],m['tvg-logo'],m['icon'],m['image'],m['channel_logo'],m['logo_url'],m['stream_logo'],m['images']]);
+    return (id,m['name']?.toString()??'Channel',m['category_id']?.toString()??'',logos);
+  }).toList();
+}
 
 class XtreamService {
   static final _catalogueCache=CatalogueCache();
+  static final _parsedCache=CatalogueCache(maxBytes:12*1024*1024,maxEntries:16);
   static final _client=http.Client();
   /// Resolve details artwork from the authorized provider response. No title
   /// matching, guesses, or calls to public metadata services.
@@ -605,8 +664,8 @@ class XtreamService {
       payload['movie'],payload['metadata'],payload['data'],payload].whereType<Map>();
     final values = <Object?>[];
     for(final map in maps) {
-      for(final key in const ['movie_image','cover_big','cover','poster','stream_icon',
-        'poster_path','thumbnail','image','images','backdrop_path']) {
+      for(final key in const ['poster','poster_path','movie_image','cover_big','cover','stream_icon',
+        'thumbnail','image','images','backdrop_path']) {
         values.add(map[key]);
       }
     }
@@ -618,7 +677,7 @@ class XtreamService {
   }
 
   /// Bound optional lookups to keep playback and browsing responsive.
-  static final _artworkCache = <(XtreamAccount,String,int),Future<List<String>>>{};
+  static final _artworkCache = <(XtreamAccount,String,int),(DateTime,Future<List<String>>)>{};
   static int _artworkActive = 0;
   static final _artworkWaiters = <Completer<void>>[];
   static final _providerLogoCache = <XtreamAccount,(DateTime,Future<Map<String,List<String>>>)>{};
@@ -650,24 +709,10 @@ class XtreamService {
         if(bytes>64*1024*1024||clock.elapsed>const Duration(seconds:25))throw const FormatException('artwork catalogue limit');
         return chunk;
       });
-      String? metadata;
-      await for(final raw in const LineSplitter().bind(const Utf8Decoder(allowMalformed:true).bind(bounded)).timeout(const Duration(seconds:8))){
-        final line=raw.trim();
-        if(line.toUpperCase().startsWith('#EXTINF:')){metadata=line;continue;}
-        if(line.isEmpty||line.startsWith('#')||metadata==null)continue;
-        final parsed=parsePlaylist('$metadata\n$line',source);
-        metadata=null;
-        if(parsed.isEmpty)continue;
-        final entry=parsed.first;
-        if(![MediaKind.live,MediaKind.movie].contains(entry.kind)||entry.logo.isEmpty)continue;
-        final id=providerStreamId(source,entry);
-        if(id!=null){
-          final key='${entry.kind.name}:$id';
-          logos[key]=[...?(logos[key]),entry.logo,...entry.artworkAlternatives].toSet().take(12).toList();
-        }
-        if(logos.length>=100000)break;
-      }
-    }catch(_){/* retain any valid entries already read */}
+      final builder=BytesBuilder(copy:false);
+      await for(final chunk in bounded.timeout(const Duration(seconds:8))){builder.add(chunk);}
+      return await compute(parseProviderLogoIndex,(builder.takeBytes(),source.toString()));
+    }catch(_){/* Keep browsing available even if provider artwork fallback fails. */}
     finally{client.close();}
     return logos;
   }
@@ -679,17 +724,17 @@ class XtreamService {
     final images=await providerLogos(account).timeout(const Duration(seconds:32),onTimeout:()=> <String,List<String>>{});
     return images['movie:$id']??[];
   }
-  static void clearArtworkCache(){_artworkCache.clear();_providerLogoCache.clear();_catalogueCache.clear();ArtworkLoader.clear();}
+  static void clearArtworkCache(){_artworkCache.clear();_providerLogoCache.clear();_catalogueCache.clear();_parsedCache.clear();ArtworkLoader.clear();}
 
   static Future<List<String>> detailsPosters(XtreamAccount account, int id, {bool series = false}) {
     final action = series ? 'get_series_info' : 'get_vod_info';
     final key = (account,action,id);
-    if (_artworkCache.containsKey(key)) return _artworkCache[key]!;
+    final old=_artworkCache[key];
+    if(old!=null && DateTime.now().difference(old.$1)<const Duration(minutes:10))return old.$2;
     if (_artworkWaiters.length >= 24) return Future.value(<String>[]);
     if (_artworkCache.length >= 200) _artworkCache.remove(_artworkCache.keys.first);
     final pending = _loadArtwork(account,id,action,series);
-    _artworkCache[key] = pending;
-    pending.then((result) { if (result.isEmpty && identical(_artworkCache[key],pending)) _artworkCache.remove(key); });
+    _artworkCache[key] = (DateTime.now(),pending);
     return pending;
   }
 
@@ -729,9 +774,8 @@ class XtreamService {
   }
 
   static Future<XtreamAccount?> loadAccount() async {
-    final server = await SourceStore.get('xtream_server');
-    final username = await SourceStore.get('xtream_username');
-    final password = await SourceStore.get('xtream_password');
+    final values=await Future.wait(['xtream_server','xtream_username','xtream_password'].map(SourceStore.get));
+    final server=values[0],username=values[1],password=values[2];
     if (webUri(server) == null || username.isEmpty || password.isEmpty) return null;
     return XtreamAccount(
       server: server,
@@ -769,64 +813,58 @@ class XtreamService {
     }).where((e) => e.id.isNotEmpty).toList();
   }
 
-  static Future<List<Channel>> liveStreams(
-    XtreamAccount a, {
-    String? categoryId,
-  }) async {
-    final data = await getJson(
-      a.api(
-        'get_live_streams',
-        categoryId == null ? {} : {'category_id': categoryId},
-      ),cached:true,
-    );
-    if (data is! List) return [];
-
-    return data.whereType<Map>().where((e) => (int.tryParse(e['stream_id']?.toString() ?? '') ?? 0) > 0).map((e) {
-      final m = Map<String, dynamic>.from(e);
-      final id = m['stream_id']?.toString() ?? '';
-      final logos=artworkUrls(Uri.parse(a.cleanServer+'/'),[m['stream_icon'],m['logo'],m['tvg_logo'],m['tvg-logo'],m['icon'],m['image'],m['channel_logo'],m['logo_url'],m['stream_logo'],m['images']]);
-      return Channel(
-        name: m['name']?.toString() ?? 'Channel',
-        url: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.ts',
-        group: m['category_id']?.toString() ?? '',
-        logo:logos.isEmpty?'':logos.first, logoAlternatives:logos.skip(1).toList(),
-        loadLogo:()=>playlistChannelArtworks(a,id),
-        alternateUrl: '${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}/$id.m3u8',
-      );
-    }).where((e) => e.url.isNotEmpty).toList();
+  static Future<List<Channel>> liveStreams(XtreamAccount a,{String? categoryId}) async {
+    final key=a.api('get_live_streams',categoryId==null?{}:{'category_id':categoryId});
+    return (await _parsedCache.get(key,()async{
+      final data=await getJson(key,cached:true);
+      if(data is! List)return (<Channel>[],0);
+      final input=(data,a.cleanServer+'/');
+      final rows=data.length>800?await compute(parseLiveRows,input):parseLiveRows(input);
+      final prefix='${a.cleanServer}/live/${Uri.encodeComponent(a.username)}/${Uri.encodeComponent(a.password)}';
+      final channels=rows.map((row){
+        final id=row.$1,logos=row.$4;
+        return Channel(name:row.$2,group:row.$3,url:'$prefix/$id.ts',alternateUrl:'$prefix/$id.m3u8',
+          logo:logos.isEmpty?'':logos.first,logoAlternatives:logos.skip(1).toList(),
+          loadLogo:()=>playlistChannelArtworks(a,id));
+      }).toList();
+      return (channels,channels.length*640);
+    })) as List<Channel>;
   }
 
   static Future<List<MovieItem>> movies(XtreamAccount a,{String? categoryId}) async {
-    final data=await getJson(a.api('get_vod_streams',categoryId==null?{}:{'category_id':categoryId}),cached:true);
-    if(data is! List)return [];
-    final input=(data, a.cleanServer+'/');
-    return data.length>800?await compute(parseMovieItems,input):parseMovieItems(input);
+    final key=a.api('get_vod_streams',categoryId==null?{}:{'category_id':categoryId});
+    return (await _parsedCache.get(key,()async{
+      final data=await getJson(key,cached:true);
+      if(data is! List)return (<MovieItem>[],0);
+      final input=(data,a.cleanServer+'/');
+      final rows=data.length>800?await compute(parseMovieItems,input):parseMovieItems(input);
+      return (rows,rows.length*640);
+    })) as List<MovieItem>;
   }
 
   /// Home needs twelve cards, not the entire decoded film catalogue.
   static Future<List<MovieItem>> homeMovies(XtreamAccount a) async {
     final data=await getJson(a.api('get_vod_streams'),cached:true);
     if(data is! List)return [];
-    final selected=<(Map,int)>[];
-    final undated=<Map>[];
-    for(final item in data.whereType<Map>()){
-      if((int.tryParse(item['stream_id']?.toString()??'')??0)<=0)continue;
-      final added=int.tryParse(item['added']?.toString()??'')??0;
-      if(added<=0){if(undated.length<12)undated.add(item);continue;}
-      if(selected.length>=12&&added<=selected.last.$2)continue;
-      selected.add((item,added));
-      selected.sort((a,b)=>b.$2.compareTo(a.$2));
-      if(selected.length>12)selected.removeLast();
-    }
-    final rows=selected.isEmpty?undated:selected.map((x)=>x.$1).toList();
-    return parseMovieItems((rows,a.cleanServer+'/'));
+    final input=(data,a.cleanServer+'/');
+    return data.length>800?await compute(parseHomeMovies,input):parseHomeMovies(input);
+  }
+  static Future<List<SeriesItem>> homeSeries(XtreamAccount a) async {
+    final data=await getJson(a.api('get_series'),cached:true);
+    if(data is! List)return [];
+    final input=(data,a.cleanServer+'/');
+    return data.length>800?await compute(parseHomeSeries,input):parseHomeSeries(input);
   }
 
   static Future<List<SeriesItem>> series(XtreamAccount a,{String? categoryId}) async{
-    final data=await getJson(a.api('get_series',categoryId==null?{}:{'category_id':categoryId}),cached:true);
-    if(data is! List)return [];
-    final input=(data,a.cleanServer+'/');
-    return data.length>800?await compute(parseSeriesItems,input):parseSeriesItems(input);
+    final key=a.api('get_series',categoryId==null?{}:{'category_id':categoryId});
+    return (await _parsedCache.get(key,()async{
+      final data=await getJson(key,cached:true);
+      if(data is! List)return (<SeriesItem>[],0);
+      final input=(data,a.cleanServer+'/');
+      final rows=data.length>800?await compute(parseSeriesItems,input):parseSeriesItems(input);
+      return (rows,rows.length*800);
+    })) as List<SeriesItem>;
   }
 
   static Future<Map<String, dynamic>> seriesInfo(
@@ -846,7 +884,9 @@ class HomeMovie {
   final int added;
   final List<String> artworkAlternatives;
   final Future<List<String>> Function()? loadPoster, loadBackup;
-  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0, this.artworkAlternatives = const [], this.loadPoster, this.loadBackup});
+  final SeriesItem? series;
+  final XtreamAccount? seriesAccount;
+  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0, this.artworkAlternatives = const [], this.loadPoster, this.loadBackup, this.series, this.seriesAccount});
 }
 
 class HomeCatalogue {
@@ -857,7 +897,17 @@ class HomeCatalogue {
     final dated = items.any((item) => item.added > 0);
     final list = dated ? items.where((item) => item.added > 0).toList() : List<HomeMovie>.from(items);
     if (dated) list.sort((a, b) => b.added.compareTo(a.added));
-    return HomeCatalogue(list.take(12).toList(), dated);
+    final selected=list.take(12).toList();
+    final generic=genericArtwork(selected.map((m)=>(m.title,[m.poster,...m.artworkAlternatives])));
+    return HomeCatalogue(selected.map((m){
+      final art=[m.poster,...m.artworkAlternatives]
+        .where((url)=>possiblePosterUrl(url)&&!generic.contains(url)).toSet().toList();
+      Future<List<String>> Function()? clean(Future<List<String>> Function()? load) =>
+        load==null?null:()async=>(await load()).where((url)=>possiblePosterUrl(url)&&!generic.contains(url)).toList();
+      return HomeMovie(m.title,art.isEmpty?'':art.first,m.url,
+        rating:m.rating,added:m.added,artworkAlternatives:art.skip(1).toList(),
+        loadPoster:clean(m.loadPoster),loadBackup:clean(m.loadBackup),series:m.series,seriesAccount:m.seriesAccount);
+    }).toList(), dated);
   }
 
   static Future<HomeCatalogue> load() async {
@@ -870,17 +920,33 @@ class HomeCatalogue {
         return HomeMovie(movie.name, movie.poster, url,
           rating: movie.rating > 0 ? movie.rating.toString() : '', added: movie.added,
           artworkAlternatives: movie.artworkAlternatives,
-           loadPoster: () => XtreamService.detailsPosters(account,movie.id),
-           loadBackup: () => XtreamService.playlistMovieArtworks(account,movie.id));
+           loadPoster: () => XtreamService.detailsPosters(account,movie.id));
       }).toList());
     }
     final source = await SourceStore.get('m3u_url');
     if (source.isEmpty) return const HomeCatalogue([], false);
     final list = await PlaylistCache.get(source);
-    return fromMovies(list.where((item) => item.kind == MediaKind.movie)
-      .map((item) => HomeMovie(item.name,item.logo,item.url,artworkAlternatives:item.artworkAlternatives,
+    final input=(list,MediaKind.movie);
+    final latest=list.length>800?await compute(latestLocalEntries,input):latestLocalEntries(input);
+    return fromMovies(latest.map((item) => HomeMovie(item.name,item.logo,item.url,added:item.added,artworkAlternatives:item.artworkAlternatives,
         loadBackup:()=>PlaylistArtworkApi.fallback(Uri.parse(source),item))).toList());
   }
+  static Future<HomeCatalogue> loadSeries() async {
+    final account=await XtreamService.loadAccount();
+    if(account!=null){
+      final data=await XtreamService.homeSeries(account);
+      return fromMovies(data.map((series)=>HomeMovie(series.name,series.cover,'',
+        rating:series.rating,added:series.added,artworkAlternatives:series.artworkAlternatives,
+        series:series,seriesAccount:account,loadPoster:()=>XtreamService.detailsPosters(account,series.id,series:true))).toList());
+    }
+    final source=await SourceStore.get('m3u_url');
+    if(source.isEmpty)return const HomeCatalogue([],false);
+    final list=await PlaylistCache.get(source);
+    final input=(list,MediaKind.series);
+    final latest=list.length>800?await compute(latestLocalEntries,input):latestLocalEntries(input);
+    return fromMovies(latest.map((e)=>HomeMovie(e.name,e.logo,e.url,added:e.added,artworkAlternatives:e.artworkAlternatives)).toList());
+  }
+
 }
 
 class HomeShell extends StatefulWidget {
@@ -900,9 +966,9 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int index = 0;
   int revision = 0;
-  final Set<int> visited = {0};
+  final PageController pageController=PageController();
   bool checking = true, configured = false, showSetup = false;
-  Future<HomeCatalogue>? catalogue;
+  Future<HomeCatalogue>? catalogue, seriesCatalogue;
 
   @override
   void initState() {
@@ -910,30 +976,35 @@ class _HomeShellState extends State<HomeShell> {
     _refreshSource(initial: true);
   }
 
+  @override
+  void dispose(){pageController.dispose();super.dispose();}
+
   Future<bool> _refreshSource({bool initial = false}) async {
     bool found = false;
     XtreamAccount? account;
     try {
       account=await XtreamService.loadAccount();
-      found = account != null ||
-          webUri(await SourceStore.get('m3u_url')) != null;
+      found = account != null || webUri(await SourceStore.get('m3u_url')) != null;
     } catch (_) {}
     if (!mounted) return false;
+    final sourceRevision=SourceStore.revision;
     setState(() {
       checking = false;
       configured = found;
       if (initial) showSetup = !found;
       catalogue = found ? HomeCatalogue.load() : null;
-      // Cached future is read by HomePage. Avoid unhandled errors if setup is open.
       catalogue?.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      seriesCatalogue= catalogue==null?null:catalogue!.then<void>((_) {},
+        onError:(Object _,StackTrace __){}).then<HomeCatalogue>((_)=>SourceStore.revision==sourceRevision?
+          HomeCatalogue.loadSeries():const HomeCatalogue([],false));
+      seriesCatalogue?.then<void>((_) {},onError:(Object _,StackTrace __){});
       revision++;
-      visited..clear()..add(index);
     });
     final current=account;
     if(current!=null){
-      // Small catalogue requests are shared with any tab opened immediately.
       unawaited(XtreamService.categories(current,'get_live_categories').then<void>((_) {},onError:(Object _,StackTrace __){}));
       unawaited(XtreamService.categories(current,'get_vod_categories').then<void>((_) {},onError:(Object _,StackTrace __){}));
+      unawaited(XtreamService.categories(current,'get_series_categories').then<void>((_) {},onError:(Object _,StackTrace __){}));
     }
     return found;
   }
@@ -988,7 +1059,12 @@ class _HomeShellState extends State<HomeShell> {
         onPair: PairingApi.origin == null ? null : _pairViaWebsite)));
   }
 
-  void _select(int i) => setState(() { index = i; visited.add(i); });
+  void _select(int i) {
+    if(i==index)return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(()=>index=i);
+    if(pageController.hasClients)pageController.jumpToPage(i);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1003,7 +1079,8 @@ class _HomeShellState extends State<HomeShell> {
         openSettings: _settings,
         openDevice: _device,
         sourceConfigured: configured,
-        catalogue: catalogue,
+        key: ValueKey('home_$revision'), catalogue: catalogue,
+        seriesCatalogue: seriesCatalogue, active:index==0,
         onReload: () { PlaylistCache.clear(); XtreamService.clearArtworkCache(); _refreshSource(); },
         openTab: _select,
       ),
@@ -1066,7 +1143,9 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
         Expanded(child: NeonBackground(
-          child: IndexedStack(index: index, children: [for (int i = 0; i < pages.length; i++) visited.contains(i) ? TickerMode(enabled:index==i,child:pages[i]) : const SizedBox.shrink()]),
+          child: PageView.builder(controller:pageController,physics:const NeverScrollableScrollPhysics(),
+            itemCount:pages.length,itemBuilder:(context,i)=>_RetainedTab(key:ValueKey((revision,i)),
+              child:TickerMode(enabled:index==i,child:pages[i]))),
         )),
       ]),
       bottomNavigationBar: wide ? null : NavigationBar(
@@ -1159,6 +1238,17 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
+/// Keep scroll/search state without the IndexedStack laying out all catalogues.
+class _RetainedTab extends StatefulWidget {
+  final Widget child;
+  const _RetainedTab({super.key,required this.child});
+  @override State<_RetainedTab> createState()=>_RetainedTabState();
+}
+class _RetainedTabState extends State<_RetainedTab> with AutomaticKeepAliveClientMixin {
+  @override bool get wantKeepAlive=>true;
+  @override Widget build(BuildContext context){super.build(context);return widget.child;}
+}
+
 class NeonBackground extends StatelessWidget {
   final Widget child;
   const NeonBackground({super.key, required this.child});
@@ -1182,22 +1272,60 @@ class NeonBackground extends StatelessWidget {
   }
 }
 
-class HomePage extends StatelessWidget {
+class HomePage extends StatefulWidget {
   final String lang;
   final ValueChanged<int> openTab;
   final VoidCallback openSettings;
   final VoidCallback? openDevice, onReload;
   final bool sourceConfigured;
-  final Future<HomeCatalogue>? catalogue;
+  final Future<HomeCatalogue>? catalogue,seriesCatalogue;
+  final bool active;
 
   const HomePage({super.key, required this.lang, required this.openTab,
     required this.openSettings, this.openDevice, this.onReload,
-    this.sourceConfigured = false, this.catalogue});
+    this.sourceConfigured = false, this.catalogue,this.seriesCatalogue,this.active=true});
 
+  @override State<HomePage> createState()=>_HomePageState();
+}
+class _HomePageState extends State<HomePage>{
+  int _heroIndex=0, _filmCount=0;
+  Timer? _rotate;
+  String get lang=>widget.lang;
+  bool get sourceConfigured=>widget.sourceConfigured;
+  VoidCallback get openSettings=>widget.openSettings;
+  VoidCallback? get openDevice=>widget.openDevice;
+  VoidCallback? get onReload=>widget.onReload;
+  ValueChanged<int> get openTab=>widget.openTab;
+  Future<HomeCatalogue>? get catalogue=>widget.catalogue;
+  @override void initState(){super.initState();_observeMovies();}
+  @override void didUpdateWidget(covariant HomePage old){
+    super.didUpdateWidget(old);
+    if(old.catalogue!=widget.catalogue){_heroIndex=0;_filmCount=0;_observeMovies();}
+    else if(old.active!=widget.active){_startRotation();}
+  }
+  void _observeMovies(){
+    _rotate?.cancel();
+    final pending=widget.catalogue;
+    pending?.then<void>((data){
+      if(!mounted||widget.catalogue!=pending)return;
+      _filmCount=data.movies.length;_startRotation();
+    },onError:(Object _,StackTrace __){});
+  }
+  void _startRotation(){
+    _rotate?.cancel();
+    if(widget.active && _filmCount>1){
+      _rotate=Timer.periodic(const Duration(seconds:8),(_){
+        if(mounted && widget.active && TickerMode.of(context))setState(()=>_heroIndex++);
+      });
+    }
+  }
+  @override void dispose(){_rotate?.cancel();super.dispose();}
   String txt(String en, String ar, String fr, String nl) => setupText(lang, en, ar, fr, nl);
 
   void play(BuildContext context, HomeMovie movie) => Navigator.push(context,
-    MaterialPageRoute(builder: (_) => VodPlayerPage(lang: lang, title: movie.title, url: movie.url)));
+    MaterialPageRoute(builder: (_) => movie.series!=null&&movie.seriesAccount!=null
+      ? SeriesDetailsPage(lang:lang,account:movie.seriesAccount!,series:movie.series!)
+      : VodPlayerPage(lang: lang, title: movie.title, url: movie.url)));
 
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
@@ -1207,9 +1335,19 @@ class HomePage extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         FutureBuilder<HomeCatalogue>(future: catalogue, builder: (context, snap) {
           final library = snap.data;
-          final featured = library != null && library.movies.isNotEmpty ? library.movies.first : null;
+          final filmCount=library?.movies.length??0;
+          final featured = library != null && library.movies.isNotEmpty ? library.movies[_heroIndex%library.movies.length] : null;
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             _hero(context, featured),
+            if(filmCount>1)
+              Row(mainAxisAlignment:MainAxisAlignment.end,children:[
+                IconButton(tooltip:txt('Previous film','الفيلم السابق','Film précédent','Vorige film'),
+                  onPressed:()=>setState(()=>_heroIndex=(_heroIndex+filmCount-1)%filmCount),
+                  icon:const Icon(Icons.chevron_left)),
+                Text('${_heroIndex%filmCount+1} / $filmCount',style:const TextStyle(color:Colors.white70)),
+                IconButton(tooltip:txt('Next film','الفيلم التالي','Film suivant','Volgende film'),
+                  onPressed:()=>setState(()=>_heroIndex++),icon:const Icon(Icons.chevron_right))
+              ]),
             if (sourceConfigured && snap.connectionState == ConnectionState.waiting)
               const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: LinearProgressIndicator()),
             if (sourceConfigured && snap.hasError)
@@ -1236,6 +1374,30 @@ class HomePage extends StatelessWidget {
             ],
           ]);
         }),
+        if(widget.seriesCatalogue!=null)FutureBuilder<HomeCatalogue>(
+          future:widget.seriesCatalogue,builder:(context,snap){
+            final library=snap.data;
+            if(library==null||library.movies.isEmpty)return const SizedBox.shrink();
+            return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              const SizedBox(height:18),
+              Row(children:[
+                Expanded(child:Text(library.dated?
+                  txt('Recently updated series','أحدث المسلسلات المحدثة','Séries récemment mises à jour','Recent bijgewerkte series'):
+                  txt('Series from your playlist','مسلسلات من قائمتك','Séries de votre liste','Series uit je afspeellijst'),
+                  style:const TextStyle(fontSize:20,fontWeight:FontWeight.w800))),
+                TextButton(onPressed:()=>openTab(3),child:Text(t(lang,'all'))),
+              ]),
+              const SizedBox(height:8),
+              SizedBox(height:220,child:ListView.separated(scrollDirection:Axis.horizontal,
+                itemCount:library.movies.length,separatorBuilder:(_,__)=>const SizedBox(width:14),
+                itemBuilder:(_,i){
+                  final series=library.movies[i];
+                  return SizedBox(width:126,child:PosterCard(key:ValueKey((series.title,series.added)),
+                    title:series.title,image:series.poster,rating:series.rating,alternatives:series.artworkAlternatives,
+                    loadCandidates:series.loadPoster,icon:Icons.video_library_rounded,onTap:()=>play(context,series)));
+                })),
+            ]);
+          }),
         const SizedBox(height: 18),
         LayoutBuilder(builder: (context, constraints) {
           final count = constraints.maxWidth >= 740 ? 4 : constraints.maxWidth >= 270 ? 2 : 1;
@@ -1271,9 +1433,9 @@ class HomePage extends StatelessWidget {
         border: Border.all(color: const Color(0xFF514280))),
       child: Stack(children: [
         if (featured != null)
-          PositionedDirectional(end: 0, top: 0, bottom: 0, width: 180,
+          PositionedDirectional(end: 0, top: 0, bottom: 0, width: MediaQuery.sizeOf(context).width>=850?340:180,
             child: ProviderArtworkImage(key: ValueKey((featured.title,featured.added)), image: featured.poster,
-              alternatives: featured.artworkAlternatives, loadCandidates: featured.loadPoster, loadBackup: featured.loadBackup, fallback: const SizedBox.shrink())),
+              alternatives: featured.artworkAlternatives, loadCandidates: featured.loadPoster, loadBackup: featured.loadBackup, posterOnly:true,cacheWidth:480,fallback: const SizedBox.shrink())),
         if (featured != null)
           Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
             begin: AlignmentDirectional.centerStart, end: AlignmentDirectional.centerEnd,
@@ -1474,7 +1636,7 @@ class ChannelLogo extends StatelessWidget {
       ),
       child: ClipRRect(borderRadius:BorderRadius.circular(8),
         child:ProviderArtworkImage(key:ValueKey(channel.name),image:channel.logo,
-          alternatives:channel.logoAlternatives,loadBackup:channel.loadLogo,fit:BoxFit.contain,
+          alternatives:channel.logoAlternatives,loadBackup:channel.loadLogo,fit:BoxFit.contain,cacheWidth:144,
           fallback:_fallback())),
     );
   }
@@ -1644,6 +1806,7 @@ class LiveCategoryPage extends StatefulWidget {
 
 class _LiveCategoryPageState extends State<LiveCategoryPage> {
   final search = TextEditingController();
+  Timer? searchDebounce;
   List<Channel> all = [];
   List<Channel> visible = [];
   bool loading = true;
@@ -1658,6 +1821,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
 
   @override
   void dispose() {
+    searchDebounce?.cancel();
     search.dispose();
     super.dispose();
   }
@@ -1676,7 +1840,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
         error = null;
         all = data;
         final q = search.text.toLowerCase().trim();
-        visible = data.where((c) => c.name.toLowerCase().contains(q)).toList();
+        visible = q.isEmpty?data:data.where((c) => c.name.toLowerCase().contains(q)).toList();
         loading = false;
       });
     } catch (e) {
@@ -1689,11 +1853,11 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
   }
 
   void _filter() {
-    final q = search.text.toLowerCase().trim();
-    setState(() {
-      visible = q.isEmpty
-          ? List.from(all)
-          : all.where((c) => c.name.toLowerCase().contains(q)).toList();
+    searchDebounce?.cancel();
+    searchDebounce=Timer(const Duration(milliseconds:130),(){
+      if(!mounted)return;
+      final q=search.text.toLowerCase().trim();
+      setState(()=>visible=q.isEmpty?all:all.where((item)=>item.name.toLowerCase().contains(q)).toList());
     });
   }
 
@@ -1723,7 +1887,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
                   : error != null
                       ? Center(child: FilledButton(onPressed: _load, child: Text(t(widget.lang, 'retry'))))
                       : all.isNotEmpty && all.every((c) => c.kind == MediaKind.movie || c.kind == MediaKind.series)
-                        ? GridView.builder(
+                        ? GridView.builder(cacheExtent:160,
                             padding: const EdgeInsets.all(14),
                             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                               maxCrossAxisExtent: 180, mainAxisExtent: 240,
@@ -1731,19 +1895,18 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
                             itemCount: visible.length,
                             itemBuilder: (_, i) {
                               final c = visible[i];
-                              return PosterCard(title: c.name, image: c.logo, rating: '',alternatives:c.logoAlternatives,loadBackup:c.loadLogo,
+                              return PosterCard(key:ValueKey(c.url),title: c.name, image: c.logo, rating: '',alternatives:c.logoAlternatives,loadBackup:c.loadLogo,
                                 icon: c.kind == MediaKind.movie ? Icons.movie_rounded : Icons.video_library_rounded,
                                 onTap: () => Navigator.push(context, MaterialPageRoute(
                                   builder: (_) => VodPlayerPage(lang: widget.lang, title: c.name, url: c.url))));
                             })
-                        : ListView.separated(
+                        : ListView.separated(cacheExtent:160,
                           padding: const EdgeInsets.all(14),
                           itemCount: visible.length,
                           separatorBuilder: (_, __) =>
                               const SizedBox(height: 8),
                           itemBuilder: (_, i) {
                             final c = visible[i];
-                            final actual = all.indexOf(c);
 
                             return ListTile(
                               tileColor: Colors.white.withOpacity(.06),
@@ -1767,7 +1930,7 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
                                       : PlayerPage(
                                       lang: widget.lang,
                                       channels: all,
-                                      initialIndex: actual,
+                                      initialIndex: all.indexOf(c),
                                     ),
                                   ),
                                 );
@@ -1849,6 +2012,7 @@ class _MoviesPageState extends State<MoviesPage> {
   }
 
   Future<void> _load() async {
+    if(mounted)setState((){loading=true;error=null;});
     try {
       account = await XtreamService.loadAccount();
       if (account == null) {
@@ -1953,6 +2117,7 @@ class MovieCategoryPage extends StatefulWidget {
 
 class _MovieCategoryPageState extends State<MovieCategoryPage> {
   final search = TextEditingController();
+  Timer? searchDebounce;
   List<MovieItem> all = [];
   List<MovieItem> visible = [];
   bool loading = true;
@@ -1967,6 +2132,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
 
   @override
   void dispose() {
+    searchDebounce?.cancel();
     search.dispose();
     super.dispose();
   }
@@ -1981,7 +2147,8 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
       setState(() {
         error = null;
         all = data;
-        visible = List.from(data);
+        final q=search.text.toLowerCase().trim();
+        visible=q.isEmpty?data:data.where((item)=>item.name.toLowerCase().contains(q)).toList();
         loading = false;
       });
     } catch (e) {
@@ -1994,11 +2161,11 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
   }
 
   void _filter() {
-    final q = search.text.toLowerCase().trim();
-    setState(() {
-      visible = q.isEmpty
-          ? List.from(all)
-          : all.where((m) => m.name.toLowerCase().contains(q)).toList();
+    searchDebounce?.cancel();
+    searchDebounce=Timer(const Duration(milliseconds:130),(){
+      if(!mounted)return;
+      final q=search.text.toLowerCase().trim();
+      setState(()=>visible=q.isEmpty?all:all.where((item)=>item.name.toLowerCase().contains(q)).toList());
     });
   }
 
@@ -2047,7 +2214,7 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
                     ? 4
                     : 3;
 
-        return GridView.builder(
+        return GridView.builder(cacheExtent:160,
           padding: const EdgeInsets.all(12),
           itemCount: visible.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -2063,7 +2230,6 @@ class _MovieCategoryPageState extends State<MovieCategoryPage> {
               image: m.poster,
               alternatives: m.artworkAlternatives,
               loadCandidates: () => XtreamService.detailsPosters(widget.account,m.id),
-              loadBackup: () => XtreamService.playlistMovieArtworks(widget.account,m.id),
               rating: m.rating > 0 ? m.rating.toString() : '',
               icon: Icons.movie_rounded,
               onTap: () {
@@ -2110,6 +2276,7 @@ class _SeriesPageState extends State<SeriesPage> {
   }
 
   Future<void> _load() async {
+    if(mounted)setState((){loading=true;error=null;});
     try {
       account = await XtreamService.loadAccount();
       if (account == null) {
@@ -2200,6 +2367,7 @@ class SeriesCategoryPage extends StatefulWidget {
 
 class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
   final search = TextEditingController();
+  Timer? searchDebounce;
   List<SeriesItem> all = [];
   List<SeriesItem> visible = [];
   bool loading = true;
@@ -2214,6 +2382,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
 
   @override
   void dispose() {
+    searchDebounce?.cancel();
     search.dispose();
     super.dispose();
   }
@@ -2228,7 +2397,8 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
       setState(() {
         error = null;
         all = data;
-        visible = List.from(data);
+        final q=search.text.toLowerCase().trim();
+        visible=q.isEmpty?data:data.where((item)=>item.name.toLowerCase().contains(q)).toList();
         loading = false;
       });
     } catch (e) {
@@ -2241,11 +2411,11 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
   }
 
   void _filter() {
-    final q = search.text.toLowerCase().trim();
-    setState(() {
-      visible = q.isEmpty
-          ? List.from(all)
-          : all.where((s) => s.name.toLowerCase().contains(q)).toList();
+    searchDebounce?.cancel();
+    searchDebounce=Timer(const Duration(milliseconds:130),(){
+      if(!mounted)return;
+      final q=search.text.toLowerCase().trim();
+      setState(()=>visible=q.isEmpty?all:all.where((item)=>item.name.toLowerCase().contains(q)).toList());
     });
   }
 
@@ -2294,7 +2464,7 @@ class _SeriesCategoryPageState extends State<SeriesCategoryPage> {
                     ? 4
                     : 3;
 
-        return GridView.builder(
+        return GridView.builder(cacheExtent:160,
           padding: const EdgeInsets.all(12),
           itemCount: visible.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -2359,24 +2529,26 @@ class ProviderArtworkImage extends StatefulWidget {
   final Future<List<String>> Function()? loadCandidates, loadBackup;
   final Widget fallback;
   final BoxFit fit;
+  final bool posterOnly;
+  final int cacheWidth;
   const ProviderArtworkImage({super.key, required this.image, required this.fallback,
-    this.alternatives = const [], this.loadImage, this.loadCandidates, this.loadBackup,this.fit=BoxFit.cover});
+    this.alternatives = const [], this.loadImage, this.loadCandidates, this.loadBackup,this.fit=BoxFit.cover,this.posterOnly=false,this.cacheWidth=320});
   @override State<ProviderArtworkImage> createState() => _ProviderArtworkImageState();
 }
 class _ProviderArtworkImageState extends State<ProviderArtworkImage> {
   Future<List<String>>? pending, backup;
   @override void didUpdateWidget(covariant ProviderArtworkImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.image != widget.image || !listEquals(oldWidget.alternatives, widget.alternatives)) {
+    if (oldWidget.image != widget.image || oldWidget.posterOnly!=widget.posterOnly || !listEquals(oldWidget.alternatives, widget.alternatives)) {
       pending = null; backup = null;
     }
   }
   List<String> _valid(Iterable<String> images, Set<String> seen) =>
-    images.where((image)=>webUri(image) != null && !seen.contains(image)).toSet().take(12).toList();
+    images.where((image)=>webUri(image) != null && !seen.contains(image) && (!widget.posterOnly||possiblePosterUrl(image))).toSet().take(widget.posterOnly?4:8).toList();
   Widget _tryImages(List<String> images, int index, Widget Function() otherwise) {
     if(index >= images.length) return otherwise();
-    return NetworkArtwork(url:images[index],fit:widget.fit,
-      otherwise:()=>_tryImages(images,index+1,otherwise));
+    return NetworkArtwork(key:ValueKey(images[index]),url:images[index],fit:widget.fit,posterOnly:widget.posterOnly,cacheWidth:widget.cacheWidth,
+      loading:widget.fallback,otherwise:()=>_tryImages(images,index+1,otherwise));
   }
   Widget _backup(Set<String> seen) {
     if(widget.loadBackup==null) return widget.fallback;
@@ -2434,7 +2606,7 @@ class PosterCard extends StatelessWidget {
               child: Container(
                 width: double.infinity,
                 color: Colors.white.withOpacity(.06),
-                child: ProviderArtworkImage(image:image,alternatives:alternatives,loadImage:loadImage,loadCandidates:loadCandidates,loadBackup:loadBackup,
+                child: ProviderArtworkImage(image:image,alternatives:alternatives,loadImage:loadImage,loadCandidates:loadCandidates,loadBackup:loadBackup,posterOnly:true,
                   fallback:PosterPlaceholder(title:title, icon:icon)),
               ),
             ),
@@ -2554,7 +2726,7 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
               child: SizedBox(
                 width: 115,
                 height: 170,
-                child: ProviderArtworkImage(image:widget.series.cover,
+                child: ProviderArtworkImage(image:widget.series.cover,posterOnly:true,
                     alternatives:widget.series.artworkAlternatives,
                     loadCandidates:()=>XtreamService.detailsPosters(widget.account,widget.series.id,series:true),
                     fallback:const Icon(Icons.video_library_rounded)),
@@ -3623,3 +3795,4 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 }
+

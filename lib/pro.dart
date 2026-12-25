@@ -21,7 +21,7 @@ class ProGate extends StatefulWidget {
 class _ProGateState extends State<ProGate> with WidgetsBindingObserver {
   static const androidKey = String.fromEnvironment('RC_ANDROID_KEY');
   static const iosKey = String.fromEnvironment('RC_IOS_KEY');
-  static const preview = kDebugMode && bool.fromEnvironment('AVOOZA_PREVIEW');
+  static const preview = (kDebugMode || kProfileMode) && bool.fromEnvironment('AVOOZA_PREVIEW');
   bool configured = false, active = false, busy = true;
   String? error;
   Package? annual, lifetime;
@@ -304,3 +304,4 @@ class PlanPage extends StatelessWidget {
     );
   }
 }
+

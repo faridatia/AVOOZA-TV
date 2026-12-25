@@ -120,4 +120,18 @@ file:///etc/file
     expect(enriched.single.artworkAlternatives,['https://example.com/second.png','https://example.com/third.webp']);
     expect(enriched.single.logo,items.single.logo);
   });
+
+  test('explicit live routes override film or series category labels',(){
+    expect(mediaKind(Uri.parse('https://example.com/live/u/p/42.ts'),'Movies','Cinema HD'),MediaKind.live);
+    expect(mediaKind(Uri.parse('https://example.com/live/u/p/43.ts'),'Series','Show HD'),MediaKind.live);
+    expect(mediaKind(Uri.parse('https://example.com/movie/u/p/44.mp4'),'Live TV','Movie'),MediaKind.movie);
+    expect(mediaKind(Uri.parse('https://example.com/live/u/p/45.ts'),'Radio','Station'),MediaKind.radio);
+    expect(mediaKind(Uri.parse('https://example.com/46.ts'),'Movie channels','Cinema HD'),MediaKind.live);
+  });
+  test('M3U semantic poster takes precedence over broadcaster logo for VOD',(){
+    final rows=parsePlaylist('#EXTM3U\n#EXTINF:-1 tvg-logo="/logos/live.png" poster="/film.jpg",Film\nhttps://example.com/movie/u/p/42.mp4',base);
+    expect(rows.single.logo,'https://example.com/film.jpg');
+    expect(rows.single.artworkAlternatives,['https://example.com/logos/live.png']);
+  });
 }
+

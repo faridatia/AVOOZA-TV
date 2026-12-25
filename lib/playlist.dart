@@ -8,8 +8,9 @@ enum MediaKind { live, movie, series, radio }
 class PlaylistEntry {
   final String name, url, group, logo;
   final MediaKind kind;
+  final int added;
   final List<String> artworkAlternatives;
-  const PlaylistEntry(this.name, this.url, this.group, this.logo, this.kind,{this.artworkAlternatives=const []});
+  const PlaylistEntry(this.name, this.url, this.group, this.logo, this.kind,{this.artworkAlternatives=const [],this.added=0});
 }
 
 Uri? webUri(String input) {
@@ -56,26 +57,51 @@ String artworkUrl(Uri base, Iterable<Object?> values) {
   return found.isEmpty ? '' : found.first;
 }
 
+/// Explicit stream routes outrank category names (e.g. "Movie channels").
 MediaKind mediaKind(Uri uri, String group, String name) {
   final path = uri.path.toLowerCase();
   final text = group.toLowerCase();
-  if (path.contains('/series/') || text.contains('مسلسلات') ||
-      RegExp(r'\b(series?|séries?|مسلسلات)\b').hasMatch(text) ||
+  final radio = RegExp(r'\b(radio|music|quran|coran|audio)\b').hasMatch(text) ||
+      text.contains('راديو') || text.contains('قرآن') ||
+      RegExp(r'\.(mp3|aac|ogg|flac)$').hasMatch(path);
+  if (path.contains('/series/')) return MediaKind.series;
+  if (path.contains('/movie/')) return MediaKind.movie;
+  if (path.contains('/live/')) return radio ? MediaKind.radio : MediaKind.live;
+  if (radio) return MediaKind.radio;
+  if (RegExp(r'\b(live|channels?|chaînes?|zenders?|television|tv)\b').hasMatch(text) ||
+      text.contains('قنوات')) return MediaKind.live;
+  if (text.contains('مسلسلات') ||
+      RegExp(r'\b(series?|séries?)\b').hasMatch(text) ||
       RegExp(r'\b(?:s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3})\b', caseSensitive: false).hasMatch(name)) {
     return MediaKind.series;
   }
-  if (path.contains('/movie/') ||
-      RegExp(r'\b(vod|movies?|films?|cinema|cinéma)\b').hasMatch(text) ||
+  if (RegExp(r'\b(vod|movies?|films?|cinema|cinéma)\b').hasMatch(text) ||
       text.contains('أفلام') ||
-      RegExp(r'\.(mp4|mkv|avi|mov|webm)$').hasMatch(path)) {
-    return MediaKind.movie;
-  }
-  if (RegExp(r'\b(radio|music|quran|coran|audio)\b').hasMatch(text) ||
-      text.contains('راديو') || text.contains('قرآن') ||
-      RegExp(r'\.(mp3|aac|ogg|flac)$').hasMatch(path)) {
-    return MediaKind.radio;
-  }
+      RegExp(r'\.(mp4|mkv|avi|mov|webm)$').hasMatch(path)) return MediaKind.movie;
   return MediaKind.live;
+}
+
+/// Do not treat explicitly labelled channel logos as film posters.
+bool possiblePosterUrl(String url) {
+  final uri = webUri(url);
+  if (uri == null) return false;
+  final path = uri.path.toLowerCase();
+  return !RegExp(r'(?:^|[/_.-])(?:logos?|channel[-_]?logos?|tvg[-_]?logos?|placeholder|no[-_]?image|default[-_]?logo)(?:[/_.-]|$)').hasMatch(path)
+      && !path.endsWith('.svg');
+}
+
+/// Avoid the same provider-wide image being sold visually as unrelated films.
+Set<String> genericArtwork(Iterable<(String,Iterable<String>)> items) {
+  final firstTitle=<String,String>{};
+  final repeated=<String>{};
+  for(final item in items) {
+    final title=item.$1.trim().toLowerCase();
+    for(final url in item.$2.where((u)=>u.isNotEmpty)) {
+      final prior=firstTitle.putIfAbsent(url,()=>title);
+      if(prior!=title) repeated.add(url);
+    }
+  }
+  return repeated;
 }
 
 // Prefer provider-supplied categories; infer only recognizable labels.
@@ -119,13 +145,25 @@ String _metadataValue(String metadata, String key) {
   return (m?.group(1) ?? m?.group(2) ?? m?.group(3) ?? '').trim();
 }
 
+/// Accept only source-supplied timestamps, never infer from the filename.
+int playlistAdded(String metadata) {
+  for(final key in const ['tvg-added','date-added','added','last-modified','tvg-date']){
+    final value=_metadataValue(metadata,key);
+    if(value.isEmpty)continue;
+    final n=int.tryParse(value);
+    if(n!=null && n>1000000000)return n>1000000000000?n~/1000:n;
+    final date=DateTime.tryParse(value);
+    if(date!=null)return date.millisecondsSinceEpoch~/1000;
+  }
+  return 0;
+}
 List<PlaylistEntry> parsePlaylist(String data, Uri base) {
   final header = data.toUpperCase();
   if (header.contains('#EXT-X-TARGETDURATION') || header.contains('#EXT-X-STREAM-INF')) return [];
   final result = <PlaylistEntry>[];
   final keys = <String>{};
   String name = '', group = '', section = '';
-  List<String> images=[];
+  List<String> images=[]; String artworkMetadata='';
   bool item = false;
   for (final raw in const LineSplitter().convert(data)) {
     final line = raw.trim().replaceFirst('\uFEFF', '');
@@ -148,8 +186,7 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
       group = _metadataValue(metadata, 'group-title');
       if (group.isEmpty) group = _metadataValue(metadata, 'tvg-group');
       if (group.isEmpty) group = _metadataValue(metadata, 'group');
-      images = artworkUrls(base, ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon','cover-big','movie-image','image','tvg-image','icon']
-          .map((key)=>_metadataValue(metadata,key)));
+      artworkMetadata=metadata;
       name = comma < 0 ? '' : line.substring(comma + 1).trim();
       if (name.isEmpty) name = _metadataValue(metadata, 'tvg-name');
     } else if (upper.startsWith('#EXTGRP:')) {
@@ -162,17 +199,38 @@ List<PlaylistEntry> parsePlaylist(String data, Uri base) {
         final title = name.isEmpty ? 'Untitled' : name;
         final providedGroup = group.isEmpty ? section : group;
         final kind = mediaKind(uri, providedGroup, title);
+        final vod=kind==MediaKind.movie || kind==MediaKind.series;
+        final fields=vod?const ['poster','tvg-poster','cover','cover-big','movie-image','image','tvg-image','stream-icon','tvg-logo','logo','icon']:
+          const ['tvg-logo','logo','poster','tvg-poster','cover','stream-icon','cover-big','movie-image','image','tvg-image','icon'];
+        images=artworkUrls(base, fields.map((key)=>_metadataValue(artworkMetadata,key)));
         final category = providedGroup.isEmpty || providedGroup.toLowerCase() == 'other'
             ? inferredGroup(title, kind) : providedGroup;
         final key = uri.toString() + '\n' + category;
         if (keys.add(key)) result.add(PlaylistEntry(
           title, uri.toString(), category, images.isEmpty?'':images.first, kind,
-          artworkAlternatives:images.skip(1).toList()));
+          artworkAlternatives:images.skip(1).toList(),added:(kind==MediaKind.movie||kind==MediaKind.series)?playlistAdded(artworkMetadata):0));
       }
-      item = false; name = ''; group = ''; images = [];
+      item = false; name = ''; group = ''; images = []; artworkMetadata='';
     }
   }
   return result;
+}
+
+List<PlaylistEntry> latestLocalEntries((List<PlaylistEntry>,MediaKind) input) {
+  final dated=<PlaylistEntry>[],undated=<PlaylistEntry>[];
+  final keys=<String>{};
+  for(final item in input.$1.where((e)=>e.kind==input.$2)){
+    final title=input.$2==MediaKind.series?item.name.replaceFirst(
+      RegExp(r'\b(?:s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3})\b.*$',caseSensitive:false),'').trim():item.name;
+    if(item.added<=0){
+      if(undated.length<12 && keys.add(title.toLowerCase()))undated.add(item);
+      continue;
+    }
+    if(dated.length>=12&&item.added<=dated.last.added)continue;
+    dated.add(item);dated.sort((a,b)=>b.added.compareTo(a.added));
+    if(dated.length>12)dated.removeLast();
+  }
+  return dated.isEmpty?undated:dated;
 }
 
 /// Some providers expose plain and enriched M3U variants at the same endpoint.
@@ -234,12 +292,15 @@ List<PlaylistEntry> mergeProviderArtwork(Uri source,List<PlaylistEntry> entries,
     if(extra==null)return entry;
     final all=[entry.logo,...entry.artworkAlternatives,...extra].where((x)=>x.isNotEmpty).toSet().toList();
     return PlaylistEntry(entry.name,entry.url,entry.group,all.isEmpty?'':all.first,entry.kind,
-      artworkAlternatives:all.skip(1).toList());
+      artworkAlternatives:all.skip(1).toList(),added:entry.added);
   }).toList();
 }
 
 /// Shared API request, also used lazily when an advertised M3U logo is broken.
 /// Keep cache bounded and expire negative results to avoid request storms.
+Object? _decodeArtworkRecords(Uint8List bytes)=>jsonDecode(utf8.decode(bytes,allowMalformed:true));
+Map<String,List<String>> _indexArtworkRecords((String,List<dynamic>) input)=>providerArtworkIndex(Uri.parse(input.$1),input.$2);
+
 class PlaylistArtworkApi {
   static final _cache=<(String,MediaKind),(DateTime,Future<List<dynamic>>)>{};
   static final _indexes=<(String,MediaKind),(DateTime,Future<Map<String,List<String>>>)>{};
@@ -269,7 +330,7 @@ class PlaylistArtworkApi {
         bytes.addAll(chunk);
         if(bytes.length>20000000||clock.elapsed>const Duration(seconds:12))return [];
       }
-      final data=jsonDecode(utf8.decode(bytes,allowMalformed:true));
+      final data=bytes.length>256*1024?await compute(_decodeArtworkRecords,Uint8List.fromList(bytes)):_decodeArtworkRecords(Uint8List.fromList(bytes));
       return data is List?data:[];
     }catch(_){return [];}finally{client.close();}
   }
@@ -285,7 +346,7 @@ class PlaylistArtworkApi {
       pending=prior.$2;
     }else{
       if(_indexes.length>=8)_indexes.remove(_indexes.keys.first);
-      pending=records(source,entry.kind).then((list)=>providerArtworkIndex(source,list));
+      pending=records(source,entry.kind).then((list)=>list.length>800?compute(_indexArtworkRecords,(source.toString(),list)):providerArtworkIndex(source,list));
       _indexes[key]=(DateTime.now(),pending);
     }
     return (await pending)[id]??[];
@@ -314,7 +375,7 @@ class PlaylistCache {
 
   static Future<List<PlaylistEntry>> get(String source) {
     if (_source == source && _pending != null && _time != null &&
-        DateTime.now().difference(_time!) < const Duration(minutes: 5)) {
+        DateTime.now().difference(_time!) < const Duration(minutes: 15)) {
       return _pending!;
     }
     _source = source;
@@ -351,3 +412,4 @@ class PlaylistCache {
     }
   }
 }
+

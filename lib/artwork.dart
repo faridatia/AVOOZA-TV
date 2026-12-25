@@ -16,27 +16,50 @@ class ArtworkFailure implements Exception {
 class ArtworkData {
   final Uint8List bytes;
   final bool svg;
-  const ArtworkData(this.bytes,this.svg);
+  ArtworkData(this.bytes,this.svg);
+  Future<bool>? _posterCheck;
+  Future<bool> get isPoster => _posterCheck ??= _checkPoster();
+  Future<bool> _checkPoster() async {
+    if(svg)return false;
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    try {
+      buffer=await ui.ImmutableBuffer.fromUint8List(bytes);
+      descriptor=await ui.ImageDescriptor.encoded(buffer);
+      return isPosterDimensions(descriptor.width,descriptor.height);
+    } catch (_) { return false; }
+    finally { descriptor?.dispose(); buffer?.dispose(); }
+  }
 }
+
+/// Portrait artwork only; square and landscape broadcaster marks are rejected.
+bool isPosterDimensions(int width,int height) => width>=80 && height>=120 &&
+  width/height>=.42 && width/height<=.88;
 
 /// Shared, bounded, in-memory image cache. No credentials in headers and no
 /// automatic HTTPS downgrade. Follow only the redirect URL supplied by server.
 class ArtworkLoader {
   static const _limit=5*1024*1024;
-  static const _budget=24*1024*1024;
+  static const _budget=32*1024*1024;
   static final _cache=LinkedHashMap<String,ArtworkData>();
   static final _pending=<String,Future<ArtworkData>>{};
+  static final _failures=LinkedHashMap<String,DateTime>();
   static final _waiters=<Completer<void>>[];
   static int _active=0,_bytes=0,_generation=0;
   static const headers={'User-Agent':'AVOOZA-Player/2.1',
     'Accept':'image/avif,image/webp,image/svg+xml,image/png,image/jpeg,image/*,*/*;q=0.8'};
 
   static void clear(){
-    _generation++;_cache.clear();_pending.clear();_bytes=0;
+    _generation++;_cache.clear();_pending.clear();_failures.clear();_bytes=0;
   }
   static Future<ArtworkData> load(String url) {
     final existing=_cache.remove(url);
     if(existing!=null){_cache[url]=existing;return Future.value(existing);}
+    final failed=_failures[url];
+    if(failed!=null){
+      if(DateTime.now().difference(failed)<const Duration(minutes:2))return Future.error(const ArtworkFailure('Image temporarily unavailable'));
+      _failures.remove(url);
+    }
     if(_pending.containsKey(url))return _pending[url]!;
     if(_pending.length>=48)return Future.error(const ArtworkFailure('Image queue busy'));
     final generation=_generation;
@@ -46,13 +69,19 @@ class ArtworkLoader {
       if(generation!=_generation)return;
       if(identical(_pending[url],future))_pending.remove(url);
       if(data.bytes.length<=_budget){
-        while(_cache.isNotEmpty && (_bytes+data.bytes.length>_budget || _cache.length>=80)){
+        while(_cache.isNotEmpty && (_bytes+data.bytes.length>_budget || _cache.length>=160)){
           _bytes-=_cache.remove(_cache.keys.first)!.bytes.length;
         }
         _cache[url]=data;_bytes+=data.bytes.length;
       }
     },onError:(Object error,StackTrace stack){
-      if(identical(_pending[url],future))_pending.remove(url);
+      if(identical(_pending[url],future)){
+        _pending.remove(url);
+        if(generation==_generation){
+          if(_failures.length>=200)_failures.remove(_failures.keys.first);
+          _failures[url]=DateTime.now();
+        }
+      }
     });
     return future;
   }
@@ -142,24 +171,33 @@ class ArtworkLoader {
 class NetworkArtwork extends StatefulWidget {
   final String url;
   final BoxFit fit;
+  final bool posterOnly;
+  final int cacheWidth;
   final Widget Function() otherwise;
-  const NetworkArtwork({super.key,required this.url,required this.fit,required this.otherwise});
+  final Widget? loading;
+  const NetworkArtwork({super.key,required this.url,required this.fit,required this.otherwise,this.posterOnly=false,this.cacheWidth=320,this.loading});
   @override State<NetworkArtwork> createState()=>_NetworkArtworkState();
 }
 class _NetworkArtworkState extends State<NetworkArtwork> {
   late Future<ArtworkData> pending;
-  @override void initState(){super.initState();pending=ArtworkLoader.load(widget.url);}
+  Future<ArtworkData> _load() async {
+    final data=await ArtworkLoader.load(widget.url);
+    if(widget.posterOnly && !await data.isPoster)throw const ArtworkFailure('Not portrait film artwork');
+    return data;
+  }
+  @override void initState(){super.initState();pending=_load();}
   @override void didUpdateWidget(covariant NetworkArtwork oldWidget){
     super.didUpdateWidget(oldWidget);
-    if(oldWidget.url!=widget.url)pending=ArtworkLoader.load(widget.url);
+    if(oldWidget.url!=widget.url || oldWidget.posterOnly!=widget.posterOnly)pending=_load();
   }
   @override Widget build(BuildContext context)=>FutureBuilder<ArtworkData>(future:pending,builder:(context,snapshot){
-    if(snapshot.connectionState!=ConnectionState.done)return const Center(child:SizedBox(width:16,height:16,child:CircularProgressIndicator(strokeWidth:2)));
+    if(snapshot.connectionState!=ConnectionState.done)return widget.loading??const SizedBox.expand();
     final data=snapshot.data;
     if(data==null)return widget.otherwise();
     if(data.svg)return SvgPicture.memory(data.bytes,fit:widget.fit,
       errorBuilder:(_,__,___)=>widget.otherwise());
-    return Image.memory(data.bytes,fit:widget.fit,cacheWidth:600,gaplessPlayback:false,
+    return Image.memory(data.bytes,fit:widget.fit,cacheWidth:widget.cacheWidth,gaplessPlayback:false,
       errorBuilder:(_,__,___)=>widget.otherwise());
   });
 }
+

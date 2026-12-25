@@ -1,7 +1,7 @@
 name: AVOOZA Player preview
 on:
   push:
-    branches: [avooza-player-5.0-speed-flags]
+    branches: [avooza-player-5.1-poster-performance]
   workflow_dispatch:
 concurrency:
   group: avooza-player-preview-${{ github.ref }}
@@ -65,12 +65,13 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test
-      - name: Build debug APK
+      - name: Build optimized internal preview APK
         working-directory: ${{ runner.temp }}/player
         env:
           AVOOZA_PAIRING_ORIGIN: ${{ vars.AVOOZA_PAIRING_ORIGIN }}
-        run: flutter build apk --debug --dart-define=AVOOZA_PREVIEW=true "--dart-define=AVOOZA_PAIRING_ORIGIN=$AVOOZA_PAIRING_ORIGIN"
+        run: flutter build apk --profile --dart-define=AVOOZA_PREVIEW=true "--dart-define=AVOOZA_PAIRING_ORIGIN=$AVOOZA_PAIRING_ORIGIN"
       - uses: actions/upload-artifact@v4
         with:
-          name: AVOOZA-PLAYER-5.0-preview
-          path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-debug.apk
+          name: AVOOZA-PLAYER-5.1-preview
+          path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-profile.apk
+

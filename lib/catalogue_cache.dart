@@ -8,8 +8,8 @@ class CatalogueCache {
   final DateTime Function() clock;
   final _entries=LinkedHashMap<String,_CachedCatalogue>();
   int _weight=0;
-  CatalogueCache({this.ttl=const Duration(minutes:5),this.maxBytes=16*1024*1024,
-    this.maxEntries=10,DateTime Function()? clock}):clock=clock??DateTime.now;
+  CatalogueCache({this.ttl=const Duration(minutes:15),this.maxBytes=24*1024*1024,
+    this.maxEntries=24,DateTime Function()? clock}):clock=clock??DateTime.now;
   void clear(){_entries.clear();_weight=0;}
   void _remove(String key){
     final item=_entries.remove(key);if(item!=null)_weight-=item.weight;
@@ -57,3 +57,4 @@ class _CachedCatalogue {
   bool complete=false;
   _CachedCatalogue(this.created,this.future);
 }
+

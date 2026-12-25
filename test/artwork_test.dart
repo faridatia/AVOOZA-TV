@@ -36,4 +36,13 @@ void main(){
     expect(ArtworkLoader.isSvg(Uint8List.fromList(utf8.encode('<html><svg></svg></html>'))),isFalse);
     client.close();
   });
+
+  test('portrait film art is accepted and landscape/square/tiny logos are rejected',(){
+    expect(isPosterDimensions(300,450),isTrue);
+    expect(isPosterDimensions(600,900),isTrue);
+    expect(isPosterDimensions(300,300),isFalse);
+    expect(isPosterDimensions(600,300),isFalse);
+    expect(isPosterDimensions(40,60),isFalse);
+  });
 }
+

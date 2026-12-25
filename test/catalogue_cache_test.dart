@@ -6,7 +6,7 @@ void main(){
   test('concurrent catalogue requests share a future and repeat navigation uses cache',()async{
     var calls=0;
     var now=DateTime(2026,12,24);
-    final cache=CatalogueCache(clock:()=>now);
+    final cache=CatalogueCache(clock:()=>now,ttl:const Duration(minutes:5));
     final wait=Completer<(Object?,int)>();
     Future<(Object?,int)> fetch(){calls++;return wait.future;}
     final a=cache.get('live',fetch),b=cache.get('live',fetch);
@@ -35,3 +35,4 @@ void main(){
     expect(calls,2);
   });
 }
+

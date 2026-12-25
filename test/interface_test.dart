@@ -130,8 +130,8 @@ void main() {
   test('Xtream catalogue and detail metadata retain multiple candidates',(){
     final base=Uri.parse('http://example.com/');
     final movie=MovieItem.fromJson({'stream_id':1,'stream_icon':'/one.jpg','cover_big':'/two.jpg','images':[{'url':'/three.jpg'}]},base:base);
-    expect(movie.poster,'http://example.com/one.jpg');
-    expect(movie.artworkAlternatives,['http://example.com/two.jpg','http://example.com/three.jpg']);
+    expect(movie.poster,'http://example.com/two.jpg');
+    expect(movie.artworkAlternatives,['http://example.com/one.jpg','http://example.com/three.jpg']);
     expect(XtreamService.detailArtworks(base,{'info':{'cover':'/one.jpg'},'movie_data':{'image':'/two.jpg'}}),
       ['http://example.com/one.jpg','http://example.com/two.jpg']);
   });
@@ -169,4 +169,49 @@ void main() {
     expect(find.text('Documentary'),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+
+  test('Home catalogue rejects shared branding and explicit channel logo URLs', () {
+    final catalog=HomeCatalogue.fromMovies([
+      const HomeMovie('Film One','https://example.test/common.jpg','https://example.test/1',
+        added:20,artworkAlternatives:['https://example.test/film-one.jpg']),
+      const HomeMovie('Film Two','https://example.test/common.jpg','https://example.test/2',
+        added:10,artworkAlternatives:['https://example.test/logos/channel.png','https://example.test/film-two.jpg']),
+    ]);
+    expect(catalog.movies.map((m)=>m.poster),[
+      'https://example.test/film-one.jpg','https://example.test/film-two.jpg']);
+  });
+  test('Latest provider results exclude explicitly live records and sort by real dates', () {
+    final movies=parseHomeMovies(([
+      {'stream_id':1,'name':'Old Film','added':'5'},
+      {'stream_id':2,'name':'Live channel','stream_type':'live','added':'999'},
+      {'stream_id':3,'name':'New Film','added':'10'},
+    ],'https://example.test/'));
+    expect(movies.map((m)=>m.name),['New Film','Old Film']);
+    final series=parseHomeSeries(([
+      {'series_id':1,'name':'Old Show','last_modified':'5'},
+      {'series_id':2,'name':'New Show','last_modified':'10'},
+    ],'https://example.test/'));
+    expect(series.map((m)=>m.name),['New Show','Old Show']);
+  });
+  testWidgets('home film carousel advances manually and displays series separately',(tester)async {
+    await tester.binding.setSurfaceSize(const Size(1000,1000));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:HomePage(lang:'en',
+      openTab:(_){},openSettings:(){},sourceConfigured:true,
+      catalogue:Future.value(const HomeCatalogue([
+        HomeMovie('First Film','','https://example.test/1',added:2),
+        HomeMovie('Second Film','','https://example.test/2',added:1)],true)),
+      seriesCatalogue:Future.value(const HomeCatalogue([
+        HomeMovie('Series Title','','https://example.test/3',added:2)],true)),
+    )))));
+    await tester.pumpAndSettle();
+    expect(find.text('Recently updated series'),findsOneWidget);
+    expect(find.text('1 / 2'),findsOneWidget);
+    await tester.tap(find.byTooltip('Next film'));
+    await tester.pump();
+    expect(find.text('2 / 2'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(),isNull);
+  });
 }
+
