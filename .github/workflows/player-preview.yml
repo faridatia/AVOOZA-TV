@@ -4,7 +4,7 @@ on:
     branches: [dev/player-web]
   workflow_dispatch:
 concurrency:
-  group: avooza-player-preview-${{ github.ref }}
+  group: avooza-player-web-preview-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -57,6 +57,8 @@ jobs:
           ElementTree.fromstring(s)
           p.write_text(s)
           p = Path('android/app/build.gradle.kts')
+          with p.open('a') as gradle:
+              print('dependencies { implementation("com.google.android.play:integrity:1.5.0") }', file=gradle)
           p.write_text(p.read_text().replace('minSdk = flutter.minSdkVersion', 'minSdk = 24'))
           PY
       - name: Analyze and test
@@ -68,10 +70,11 @@ jobs:
       - name: Build optimized internal preview APK
         working-directory: ${{ runner.temp }}/player
         env:
+          AVOOZA_PLAY_PROJECT: ${{ vars.AVOOZA_PLAY_PROJECT }}
           AVOOZA_PAIRING_ORIGIN: ${{ vars.AVOOZA_PAIRING_ORIGIN }}
-        run: flutter build apk --profile --dart-define=AVOOZA_PREVIEW=true "--dart-define=AVOOZA_PAIRING_ORIGIN=$AVOOZA_PAIRING_ORIGIN"
+        run: flutter build apk --profile "--dart-define=AVOOZA_PLAY_PROJECT=$AVOOZA_PLAY_PROJECT" --dart-define=AVOOZA_PREVIEW=true "--dart-define=AVOOZA_PAIRING_ORIGIN=$AVOOZA_PAIRING_ORIGIN"
       - uses: actions/upload-artifact@v4
         with:
-          name: AVOOZA-PLAYER-5.3-web-preview
+          name: AVOOZA-PLAYER-5.3.1-web-preview
           path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-profile.apk
 

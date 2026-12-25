@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -14,7 +14,7 @@ function safeUrl(input) {
   if (typeof input !== 'string' || input.length > 8192) return null;
   try {
     const url = new URL(input);
-    return ['https:', 'http:'].includes(url.protocol) && url.host && !url.username && !url.password && !url.hash ? url : null;
+    return url.protocol==='https:' && url.host && !url.username && !url.password && !url.hash ? url : null;
   } catch { return null; }
 }
 function source(input) {
@@ -28,7 +28,7 @@ function source(input) {
   }
   return null;
 }
-async function body(req) {
+async function body(req,raw=false) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new Error('content_type');
   let size = 0, chunks = [];
   for await (const chunk of req) {
@@ -36,15 +36,29 @@ async function body(req) {
     if (size > 16_384) throw new Error('too_large');
     chunks.push(chunk);
   }
+  if(raw) return Buffer.concat(chunks);
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, publicOrigin = '', maxSessions = 5000, trialStore = null, verifyTrialDevice = null} = {}) {
+export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, publicOrigin = '', maxSessions = 5000, trialStore = null, payments = null, verifyTrialDevice = null} = {}) {
+  // The key and sealed deliveries exist only for this process lifetime.
+  const keyMaterial = randomBytes(32);
+  function seal(value) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm',keyMaterial,iv);
+    const data = Buffer.concat([cipher.update(JSON.stringify(value)),cipher.final()]);
+    return {iv,data,tag:cipher.getAuthTag()};
+  }
+  function open({iv,data,tag}) {
+    const cipher = createDecipheriv('aes-256-gcm',keyMaterial,iv);
+    cipher.setAuthTag(tag);
+    return JSON.parse(Buffer.concat([cipher.update(data),cipher.final()]).toString());
+  }
   const sessions = new Map(), codes = new Map(), rates = new Map();
   const common = {
     'Cache-Control':'no-store', 'Pragma':'no-cache', 'X-Content-Type-Options':'nosniff',
     'Referrer-Policy':'no-referrer', 'X-Frame-Options':'DENY',
-    'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy':"default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   };
   function json(res, status, value) {
     res.writeHead(status, {...common, 'Content-Type':'application/json; charset=utf-8'});
@@ -57,7 +71,9 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
     for (const [key, rate] of rates) if (rate.until <= now) rates.delete(key);
   }
   function limited(req, action, limit) {
-    const key = String(req.socket.remoteAddress) + ':' + action;
+    const peer = req.socket.remoteAddress;
+    const ip = peer==='127.0.0.1' && process.env.TRUST_LOCAL_CADDY==='1' ? req.headers['x-real-ip'] || peer : peer;
+    const key = (action.includes('-device:') ? 'global' : ip) + ':' + action;
     let rate = rates.get(key);
     if (!rate) {
       if (rates.size >= 10000) return true;
@@ -69,15 +85,22 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
     prune();
     const path = req.url?.split('?')[0];
     try {
+      if (req.method === 'GET' && path === '/support.json') return json(res,200,{email:process.env.SUPPORT_EMAIL || null});
       if (req.method === 'GET' && path === '/healthz') return json(res,200,{service:'avooza-player-pairing',api_version:1});
-      if (req.method === 'GET' && ['/pair','/pair.js','/pair.css'].includes(path)) {
-        const name = path === '/pair' ? 'pair.html' : path.slice(1);
+      if (req.method === 'GET' && ['/','/pair','/pair.js','/pair.css','/icon.png','/scene.svg'].includes(path)) {
+        const name = path === '/' || path === '/pair' ? 'pair.html' : path.slice(1);
         const data = await readFile(new URL(name, import.meta.url));
-        res.writeHead(200,{...common,'Content-Type':name.endsWith('.html')?'text/html; charset=utf-8':name.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8'});
+        res.writeHead(200,{...common,'Content-Type':name.endsWith('.png')?'image/png':name.endsWith('.svg')?'image/svg+xml':name.endsWith('.html')?'text/html; charset=utf-8':name.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8'});
         return res.end(data);
       }
       if (req.method !== 'POST') return json(res, 404, {error:'not_found'});
       if (req.headers.origin && req.headers.origin !== publicOrigin) return json(res, 403, {error:'origin'});
+      if (payments && path === '/v1/payments/webhook') {
+        if(limited(req,'hook',60)) return json(res,429,{});
+        const raw = await body(req,true);
+        payments.receive(raw,req.headers['stripe-signature']);
+        return json(res,200,{received:true});
+      }
       if (path === '/v1/trial/start' || path === '/v1/trial/status') {
         if (!trialStore || !verifyTrialDevice) return json(res,503,{error:'trial_unavailable'});
         if (limited(req,'trial',60)) return json(res,429,{error:'limited'});
@@ -95,6 +118,10 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
         const device = typeof input?.device_id === 'string' ? input.device_id.trim().toUpperCase() : '';
         if (!validDevice(device)) return json(res,400,{error:'invalid_device'});
         if (limited(req,'start-device:'+device,5)) return json(res,429,{error:'limited'});
+        let verified = null;
+        if(trialStore && verifyTrialDevice && validTrialDevice(input.device) && await verifyTrialDevice(input,path)) {
+          verified = input.device;
+        }
         let code, codeHash;
         for (let i=0;i<10;i++) {
           code=randomInt(100_000_000).toString().padStart(8,'0');
@@ -105,22 +132,25 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
         if (!codeHash) return json(res,429,{error:'limited'});
         const poll = randomBytes(32).toString('hex');
         const key = sha(poll);
-        sessions.set(key, {codeHash, expires:clock()+ttlMs, source:null});
+        sessions.set(key, {verified,manage:input.manage===true,codeHash, expires:clock()+ttlMs, source:null});
         codes.set(codeHash,key);
         return json(res,201,{code,poll_token:poll,expires_in:Math.floor(ttlMs/1000)});
       }
-      if (path === '/v1/pair/claim') {
+      if (path === '/v1/pair/claim' || path === '/v1/pair/check') {
         if (limited(req,'claim',30)) return json(res,429,{error:'limited'});
         const input = await body(req);
         const code = typeof input?.code === 'string' ? input.code.trim():'';
         const device = typeof input?.device_id === 'string' ? input.device_id.trim().toUpperCase():'';
-        const value = source(input?.source);
-        if (!validCode(code) || !validDevice(device) || !value) return json(res,400,{error:'invalid'});
+        const check = path.endsWith('/check');
+        const value = input?.source?.type==='remove' ? {type:'remove'} : source(input?.source);
+        if (!validCode(code) || !validDevice(device) || (!check && !value)) return json(res,400,{error:'invalid'});
         if (limited(req,'claim-device:'+device,8)) return json(res,429,{error:'limited'});
         const key = codes.get(codeKey(device,code));
         const session = key && sessions.get(key);
         if (!session || session.source || session.expires <= clock()) return json(res,404,{error:'unavailable'});
-        session.source = value;
+        if(check) return json(res,200,{manage:session.manage,trial:session.verified ? trialStore.check(session.verified) : null});
+        if(value.type==='remove' && !session.manage) return json(res,409,{error:'upgrade'});
+        session.source = seal(value);
         codes.delete(session.codeHash); // cannot overwrite an accepted delivery
         return json(res,202,{status:'pending_device_confirmation'});
       }
@@ -132,7 +162,7 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
         if (!session || session.expires <= clock()) return json(res,404,{error:'expired'});
         if (path === '/v1/pair/cancel') { remove(key,session);return json(res,200,{status:'cancelled'}); }
         if (!session.source) return json(res,200,{status:'waiting'});
-        const source = session.source;
+        const source = open(session.source);
         remove(key, session); // one delivery; no permanent credential storage
         return json(res,200,{status:'ready',source});
       }
@@ -150,7 +180,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const port = Number(process.env.PORT ?? 8787);
   const publicOrigin = process.env.PUBLIC_ORIGIN ?? `http://127.0.0.1:${port}`;
   // Explicit local testing mode only: no production attestation is configured.
-  const allowDevTrial = process.env.TRIAL_DEV_ALLOW_UNATTESTED === '1';
+  const allowDevTrial = publicOrigin === `http://127.0.0.1:${port}` && process.env.TRIAL_DEV_ALLOW_UNATTESTED === '1';
   const trialStore = allowDevTrial ? createTrialStore({path:process.env.TRIAL_DB_PATH,secret:process.env.TRIAL_HASH_KEY}) : null;
   const server = createPairingServer({publicOrigin,trialStore,verifyTrialDevice:allowDevTrial ? async () => true : null});
   server.on('close',()=>trialStore?.close());

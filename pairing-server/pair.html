@@ -1,1 +1,39 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AVOOZA Player · Connect device</title><link rel="stylesheet" href="/pair.css"><script defer src="/pair.js"></script></head><body><main><header><span class="brand">AVOOZA <span>PLAYER</span></span><h1>Connect your player</h1><p>Enter the device ID and eight-digit temporary code shown on your TV or phone. Add a playlist you have permission to use.</p></header><form id="pair"><label for="device">Device ID</label><input id="device" name="device" required maxlength="11" pattern="[A-Za-z0-9]{2}(-[A-Za-z0-9]{2}){3}" placeholder="A2-3T-BE-5Z" autocomplete="off" spellcheck="false"><label for="code">8-digit link code</label><input id="code" name="code" required maxlength="8" minlength="8" inputmode="numeric" pattern="[0-9]{8}" placeholder="00000000" autocomplete="off" spellcheck="false"><label for="kind">Playlist type</label><select id="kind" name="kind"><option value="m3u">M3U URL</option><option value="xtream">Xtream Codes</option></select><div id="m3u"><label for="url">Playlist URL</label><input id="url" name="url" type="url" autocomplete="off" required></div><div id="xtream" hidden><label for="server">Server URL</label><input id="server" name="server" type="url" autocomplete="off" disabled><label for="username">Username</label><input id="username" name="username" autocomplete="off" disabled><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="off" disabled></div><button id="submit" type="submit">Send to device</button><p id="status" role="status" aria-live="polite"></p></form><footer>Confirm the source inside your player. Codes expire in five minutes; the portal does not bundle channels or subscriptions.</footer></main></body></html>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AVOOZA PLAYER · Connect your player</title>
+<link rel="icon" href="/icon.png"><link rel="stylesheet" href="/pair.css"><script defer src="/pair.js"></script></head>
+<body>
+<header><nav><a class="brand" href="/"><img src="/icon.png" alt="">AVOOZA <b>PLAYER</b></a>
+<a href="#connect" data-t="0"></a><a href="#plans">PRO</a><a href="#help" data-t="1"></a>
+<select id="lang" aria-label="Language"><option value="en">English</option><option value="ar">العربية</option><option value="fr">Français</option><option value="nl">Nederlands</option></select></nav></header>
+<main>
+<section class="hero"><div><small>✦ &nbsp; AVOOZA PLAYER</small>
+<h1><span data-t="2"></span><br><em data-t="3"></em></h1>
+<p data-t="4"></p><a class="cta" href="#connect"><span data-t="0"></span> <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10H17M10 3L17 10 10 17" stroke="currentColor" fill="none" stroke-width="2"/></svg></a>
+<a class="more" href="#plans" data-t="5"></a></div>
+<div class="screen"><img src="/scene.svg" alt=""><i></i><div class="controls"><svg width="16" height="16" aria-hidden="true"><path stroke="white" stroke-width="4" d="M4 1v14m8-14v14"/></svg><span></span><svg width="50" height="16" aria-hidden="true"><path fill="white" d="M0 5H4L9 1V15L4 11H0Z"/><path stroke="white" fill="none" stroke-width="2" d="M12 3Q18 8 12 13M34 6V1H39M43 1H48V6M48 10V15H43M39 15H34V10"/></svg></div></div></section>
+<p class="notice" data-t="6"></p>
+<section class="box" id="connect"><div><small>01 &nbsp; / &nbsp; <span data-t="0"></span></small><h2 data-t="7"></h2>
+<p data-t="8"></p><p data-t="9"></p><output id="trial"></output></div>
+<form autocomplete="off" id="pair">
+<div id="identity"><label><span data-t="10"></span><input id="device" dir="ltr" placeholder="A2-3T-BE-5Z" maxlength="11" required pattern="[a-zA-Z0-9]{2}(-[a-zA-Z0-9]{2}){3}"></label>
+<label><span data-t="11"></span><input dir="ltr" id="code" type="password" inputmode="numeric" placeholder="••••••••" maxlength="8" pattern="[0-9]{8}" required autocomplete="one-time-code"></label></div>
+<fieldset id="sources" hidden disabled>
+<label><span data-t="12"></span><select id="kind"><option value="m3u">M3U URL</option><option value="xtream">Xtream Codes</option><option value="remove" data-t="13"></option></select></label>
+<label>M3U URL<input type="url" id="url" dir="ltr" placeholder="https://" pattern="https://.+" required></label>
+<label><span data-t="14"></span><input type="url" dir="ltr" id="server" pattern="https://.+" placeholder="https://" required></label>
+<label><span data-t="15"></span><input id="username" maxlength="512" required></label>
+<label><span data-t="16"></span><input id="password" type="password" autocomplete="new-password" maxlength="512" required></label>
+<p data-t="17"></p></fieldset>
+<button class="cta" id="submit"></button><a id="reset" href="/pair" hidden data-t="18"></a>
+<p role="status" id="status"></p></form></section>
+<section id="plans"><small>02 &nbsp; / &nbsp; PRO</small><h2 data-t="19"></h2>
+<div class="plans"><article><strong>€0</strong><p data-t="20"></p></article><article><strong>€5</strong><p data-t="21"></p></article><article><strong>€10</strong><p data-t="22"></p></article></div><p data-t="23"></p></section>
+<section id="help"><small>03 &nbsp; / &nbsp; FAQ</small><h2 data-t="1"></h2>
+<details><summary data-t="24"></summary><p data-t="25"></p></details>
+<details><summary data-t="26"></summary><p data-t="27"></p></details>
+<details><summary data-t="28"></summary><p data-t="29"></p><a id="support" hidden></a></details>
+<details><summary data-t="30"></summary><p data-t="31"></p></details>
+<details><summary data-t="32"></summary><p data-t="33"></p></details></section>
+<footer>© AVOOZA PLAYER <a href="https://www.avooza.com">avooza.com</a></footer>
+</main></body></html>

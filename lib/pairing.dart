@@ -92,9 +92,9 @@ class PairingApi {
       }
   }
 
-  Future<LinkSession> start({required String deviceId, String? trialDevice}) async {
+  Future<LinkSession> start({required String deviceId, Map<String,String>? trialDevice}) async {
     if (!DeviceIdentity.validPublicId(deviceId)) throw const FormatException('invalid device ID');
-    final obj = await _post('/v1/pair/start', data:{'device_id':deviceId,'manage':true,if(trialDevice!=null)'device':trialDevice});
+    final obj = await _post('/v1/pair/start', data:{'device_id':deviceId,'manage':true,...?trialDevice});
     final code = obj['code'], token = obj['poll_token'], seconds = obj['expires_in'];
     if (code is! String || !RegExp(r'^[0-9]{8}$').hasMatch(code) ||
         token is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(token) ||
@@ -162,11 +162,11 @@ class _PairingPageState extends State<PairingPage> {
     try {
       final identity = await DeviceIdentity.load();
       if (!mounted || generation != attempt) return;
-      String? trialDevice;
+      Map<String,String>? trialDevice;
       final trial = TrialApi(widget.origin);
       try {
         if (await trial.hasConsent()) {
-          trialDevice = await const MethodChannel('com.avooza.player/trial').invokeMethod<String>('deviceHash');
+          trialDevice = await trial.assertion('/v1/pair/start',alias: identity.id);
         }
       } catch (_) { /* Pairing works independently of trial availability. */ }
       finally { trial.close(); }

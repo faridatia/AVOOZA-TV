@@ -33,17 +33,26 @@ class TrialApi {
     if(pairingOrigin(origin.toString())==null) throw ArgumentError('HTTPS origin required');
   }
   Future<bool> hasConsent() async => await _storage.read(key:_consentKey)=='yes';
-  Future<TrialStatus> check({bool start=false}) async {
-    if(start) await _storage.write(key:_consentKey,value:'yes');
-    if(!await hasConsent()) return const TrialStatus('not_started',0);
+  Future<Map<String,String>> assertion(String route,{String alias=''}) async {
     final device=await _channel.invokeMethod<String>('deviceHash');
     if(device==null || !RegExp(r'^[a-f0-9]{64}$').hasMatch(device)) {
       throw const FormatException('invalid device');
     }
+    const project=int.fromEnvironment('AVOOZA_PLAY_PROJECT');
+    if(project==0) return {'device':device};
+    final proof=await _channel.invokeMethod<String>('integrity',{
+      'project':project,'binding':'$route|$device|$alias'
+    }).timeout(const Duration(seconds:15));
+    if(proof==null) throw const FormatException('missing verification');
+    return {'device':device,'integrity':proof};
+  }
+  Future<TrialStatus> check({bool start=false}) async {
+    if(start) await _storage.write(key:_consentKey,value:'yes');
+    if(!await hasConsent()) return const TrialStatus('not_started',0);
     final route=start?'/v1/trial/start':'/v1/trial/status';
     final req=http.Request('POST',origin.resolve(route))..followRedirects=false;
     req.headers.addAll({'Content-Type':'application/json','Accept':'application/json'});
-    req.body=jsonEncode({'device':device});
+    req.body=jsonEncode(await assertion(route));
     final res=await _client.send(req).timeout(const Duration(seconds:12));
     final result=await http.Response.fromStream(res).timeout(const Duration(seconds:12));
     if(result.statusCode!=200) throw const FormatException('trial unavailable');
