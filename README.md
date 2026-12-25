@@ -87,3 +87,20 @@ https://www.revenuecat.com/docs/getting-started/making-purchases
   production release gate remains unchanged. This is not a Play-signed update.
 - Actual performance depends on the device, playlist size and provider network.
   Validate on the real device with authorized credentials before publishing.
+
+
+## 5.2 — Real series and visible PRO information
+- Correct false series classifications from names such as 24X7, 2x2 and 1X2.
+  Keep explicit series/movie/live routes authoritative.
+- Group local episodes under their real show titles; show one poster per show,
+  choose source images, and open the available episodes from Home or Series.
+- For compatible authorized get.php playlists, use the same provider's get_series
+  catalogue for missing cover images. Match only unambiguous exact normalized
+  titles; never equate series IDs with episode IDs or invent external artwork.
+- Place the PRO badge and 15-day trial information directly on Home. In debug/
+  profile preview, display the trial offer but disable payment and identify the
+  preview. A live trial shows only the verified server remainder; no local trial
+  clock or entitlement bypass in release builds.
+- PRO details show the configured plans, trial terms and subscription management.
+  The planned prices remain EUR 5/year and EUR 10/lifetime; actual store pricing
+  and trial service deployment are still required.

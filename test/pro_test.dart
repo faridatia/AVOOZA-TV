@@ -30,4 +30,39 @@ void main() {
     await tester.tap(find.text('Buy lifetime'));
     expect(lifetime,isTrue);
   });
+
+  test('trial days remaining derives from server seconds',(){
+    expect(trialDaysRemaining(1296000),15);
+    expect(trialDaysRemaining(86401),2);
+    expect(trialDaysRemaining(1),1);
+    expect(trialDaysRemaining(0),0);
+    expect(trialDaysRemaining(-1),0);
+  });
+  testWidgets('preview home displays 15-day information and opens plans without payment',(tester)async{
+    await tester.binding.setSurfaceSize(const Size(400,1100));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      builder:(context,child)=>ProAccessScope(child:child!,preview:true,paid:false,trialActive:false,daysLeft:0,
+        buildPlans:(details)=>PlanPage(lang:'nl',demo:true,details:details)),
+      home:const Scaffold(body:ProStatusCard(lang:'nl')),
+    ));
+    expect(find.text('15 dagen gratis proberen'),findsOneWidget);
+    expect(find.text('Testversie • geen aankopen'),findsOneWidget);
+    await tester.tap(find.text('15 dagen gratis proberen'));
+    await tester.pumpAndSettle();
+    expect(find.text('15 dagen gratis'),findsOneWidget);
+    for(final button in tester.widgetList<FilledButton>(find.byType(FilledButton))){
+      expect(button.onPressed,isNull);
+    }
+    expect(tester.takeException(),isNull);
+  });
+  testWidgets('verified trial displays remaining days, without asking to restart',(tester)async{
+    await tester.binding.setSurfaceSize(const Size(400,1250));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(home:PlanPage(lang:'en',trialRunning:true,daysLeft:8,details:true)));
+    expect(find.text('8 days remaining'),findsOneWidget);
+    expect(find.text('Start trial'),findsNothing);
+    expect(find.text('No automatic payment when the trial ends.'),findsOneWidget);
+  });
 }
+

@@ -90,7 +90,7 @@ file:///etc/file
     ];
     expect(sameProviderArtworkApi(source,MediaKind.live)?.path,'/player_api.php');
     expect(sameProviderArtworkApi(source,MediaKind.movie)?.origin,source.origin);
-    expect(sameProviderArtworkApi(source,MediaKind.series),isNull);
+    expect(sameProviderArtworkApi(source,MediaKind.series)?.queryParameters['action'],'get_series');
     expect(sameProviderArtworkApi(Uri.parse('https://example.com/list.m3u'),MediaKind.live),isNull);
     final enriched=mergeProviderArtwork(source,entries,MediaKind.live,[
       {'stream_id':42,'stream_icon':'/one.png'}, {'stream_id':43,'stream_icon':'/two.png'}
@@ -132,6 +132,43 @@ file:///etc/file
     final rows=parsePlaylist('#EXTM3U\n#EXTINF:-1 tvg-logo="/logos/live.png" poster="/film.jpg",Film\nhttps://example.com/movie/u/p/42.mp4',base);
     expect(rows.single.logo,'https://example.com/film.jpg');
     expect(rows.single.artworkAlternatives,['https://example.com/logos/live.png']);
+  });
+
+  test('live channel names containing X are not mistaken for series',(){
+    for(final title in ['AL: NDTV 24X7','RUS: 2x2','Srb: Arena Sport 1X2']){
+      expect(mediaKind(Uri.parse('https://example.test/u/p/42.ts'),'International',title),MediaKind.live);
+      expect(mediaKind(Uri.parse('https://example.test/u/p/42'),'Other',title),MediaKind.live);
+      expect(mediaKind(Uri.parse('https://example.test/u/p/42'),'Series',title),MediaKind.live);
+    }
+    expect(mediaKind(Uri.parse('https://example.test/series/u/p/1.mkv'),'Other','Show 1x02'),MediaKind.series);
+    expect(mediaKind(Uri.parse('https://example.test/episode.mp4'),'Other','Show 1x02'),MediaKind.series);
+    expect(mediaKind(Uri.parse('https://example.test/episode.m3u8'),'TV Shows','Show S01E01'),MediaKind.series);
+  });
+  test('series home has distinct shows and reuses authentic episode art',(){
+    const items=[
+      PlaylistEntry('First Show S01E01','https://example.test/1','Series','',MediaKind.series,added:10),
+      PlaylistEntry('First Show S01E02','https://example.test/2','Series','https://example.test/first.jpg',MediaKind.series,added:20),
+      PlaylistEntry('Second Show S01E01','https://example.test/3','Series','https://example.test/second.jpg',MediaKind.series,added:15),
+      PlaylistEntry('NDTV 24X7','https://example.test/live','International','https://example.test/logo.png',MediaKind.live),
+    ];
+    final latest=latestLocalEntries((items,MediaKind.series));
+    expect(latest.map((e)=>seriesTitle(e.name)),['First Show','Second Show']);
+    expect(latest.first.url,'https://example.test/2');
+    expect(latest.first.logo,'https://example.test/first.jpg');
+  });
+  test('series fallback uses exact normalized show title and refuses ambiguous matches',(){
+    final src=Uri.parse('https://example.test/get.php?username=u&password=p');
+    final index=providerSeriesArtworkIndex(src,[
+      {'series_id':1,'name':'My Show','cover':'/my-show.jpg'},
+      {'series_id':2,'name':'Another','cover':'/one.jpg'},
+      {'series_id':3,'name':'Another','cover':'/two.jpg'},
+      {'series_id':4,'name':'Generic One','cover':'/common.jpg'},
+      {'series_id':5,'name':'Generic Two','cover':'/common.jpg'},
+    ]);
+    expect(index[providerSeriesTitleKey('FR: My Show S01E04')],['https://example.test/my-show.jpg']);
+    expect(index.containsKey('another'),isFalse);
+    expect(index['generic one'],isEmpty);
+    expect(providerStreamId(src,const PlaylistEntry('My Show S01E01','https://example.test/series/u/p/42.mp4','Series','',MediaKind.series)),isNull);
   });
 }
 

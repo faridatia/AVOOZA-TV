@@ -11,7 +11,6 @@ import 'pro.dart';
 import 'startup.dart';
 import 'pairing.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -886,7 +885,8 @@ class HomeMovie {
   final Future<List<String>> Function()? loadPoster, loadBackup;
   final SeriesItem? series;
   final XtreamAccount? seriesAccount;
-  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0, this.artworkAlternatives = const [], this.loadPoster, this.loadBackup, this.series, this.seriesAccount});
+  final String? localSeriesKey;
+  const HomeMovie(this.title, this.poster, this.url, {this.rating = '', this.added = 0, this.artworkAlternatives = const [], this.loadPoster, this.loadBackup, this.series, this.seriesAccount,this.localSeriesKey});
 }
 
 class HomeCatalogue {
@@ -906,7 +906,7 @@ class HomeCatalogue {
         load==null?null:()async=>(await load()).where((url)=>possiblePosterUrl(url)&&!generic.contains(url)).toList();
       return HomeMovie(m.title,art.isEmpty?'':art.first,m.url,
         rating:m.rating,added:m.added,artworkAlternatives:art.skip(1).toList(),
-        loadPoster:clean(m.loadPoster),loadBackup:clean(m.loadBackup),series:m.series,seriesAccount:m.seriesAccount);
+        loadPoster:clean(m.loadPoster),loadBackup:clean(m.loadBackup),series:m.series,seriesAccount:m.seriesAccount,localSeriesKey:m.localSeriesKey);
     }).toList(), dated);
   }
 
@@ -944,7 +944,9 @@ class HomeCatalogue {
     final list=await PlaylistCache.get(source);
     final input=(list,MediaKind.series);
     final latest=list.length>800?await compute(latestLocalEntries,input):latestLocalEntries(input);
-    return fromMovies(latest.map((e)=>HomeMovie(e.name,e.logo,e.url,added:e.added,artworkAlternatives:e.artworkAlternatives)).toList());
+    return fromMovies(latest.map((e)=>HomeMovie(seriesTitle(e.name),e.logo,e.url,added:e.added,
+      artworkAlternatives:e.artworkAlternatives,localSeriesKey:seriesTitleKey(e.name),
+      loadPoster:()=>PlaylistArtworkApi.seriesArtwork(Uri.parse(source),e.name))).toList());
   }
 
 }
@@ -1325,7 +1327,7 @@ class _HomePageState extends State<HomePage>{
   void play(BuildContext context, HomeMovie movie) => Navigator.push(context,
     MaterialPageRoute(builder: (_) => movie.series!=null&&movie.seriesAccount!=null
       ? SeriesDetailsPage(lang:lang,account:movie.seriesAccount!,series:movie.series!)
-      : VodPlayerPage(lang: lang, title: movie.title, url: movie.url)));
+      : movie.localSeriesKey!=null?LocalSeriesEpisodesPage(lang:lang,title:movie.title,seriesKey:movie.localSeriesKey!):VodPlayerPage(lang: lang, title: movie.title, url: movie.url)));
 
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
@@ -1333,6 +1335,7 @@ class _HomePageState extends State<HomePage>{
     child: Center(child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 1400),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        ProStatusCard(lang:lang),
         FutureBuilder<HomeCatalogue>(future: catalogue, builder: (context, snap) {
           final library = snap.data;
           final filmCount=library?.movies.length??0;
@@ -1946,6 +1949,98 @@ class _LiveCategoryPageState extends State<LiveCategoryPage> {
   }
 }
 
+/// A playlist-backed show opens its actual episodes, rather than playing an
+/// arbitrary first/latest stream. The shared playlist cache avoids refetching.
+class LocalSeriesEpisodesPage extends StatefulWidget {
+  final String lang,title,seriesKey;
+  const LocalSeriesEpisodesPage({super.key,required this.lang,required this.title,required this.seriesKey});
+  @override State<LocalSeriesEpisodesPage> createState()=>_LocalSeriesEpisodesPageState();
+}
+class _LocalSeriesEpisodesPageState extends State<LocalSeriesEpisodesPage>{
+  late Future<List<Channel>> pending;
+  @override void initState(){super.initState();pending=load();}
+  Future<List<Channel>> load()async{
+    final source=await SourceStore.get('m3u_url');
+    if(source.isEmpty)return [];
+    final list=await PlaylistCache.get(source);
+    final uri=webUri(source);
+    final input=(list,widget.seriesKey);
+    final episodes=list.length>800?await compute(filterSeriesEpisodes,input):filterSeriesEpisodes(input);
+    return episodes.map((e)=>Channel.fromPlaylist(e,uri)).toList();
+  }
+  @override Widget build(BuildContext context)=>FutureBuilder<List<Channel>>(future:pending,builder:(context,snap){
+    if(snap.connectionState==ConnectionState.done&&!snap.hasError&&snap.data?.isNotEmpty==true){
+      return LiveCategoryPage(lang:widget.lang,title:widget.title,account:null,categoryId:null,localChannels:snap.data!);
+    }
+    return Scaffold(appBar:AppBar(title:Text(widget.title)),body:Center(child:
+      snap.connectionState!=ConnectionState.done?const CircularProgressIndicator():
+      snap.hasError?FilledButton(onPressed:()=>setState(()=>pending=load()),child:Text(t(widget.lang,'retry'))):
+      Text(t(widget.lang,'noContent'))));
+  });
+}
+
+Map<String,List<int>> localShowIndex(List<String> names){
+  final shows=<String,List<int>>{};
+  for(var i=0;i<names.length;i++){shows.putIfAbsent(seriesTitleKey(names[i]),()=>[]).add(i);}
+  return shows;
+}
+
+/// Series cards are lazy and search is debounced. Selecting one opens only
+/// that show's existing playlist episodes (in the original provider order).
+class LocalSeriesShowsPage extends StatefulWidget {
+  final String lang,title;
+  final List<Channel> episodes;
+  final bool embedded;
+  const LocalSeriesShowsPage({super.key,required this.lang,required this.title,required this.episodes,this.embedded=false});
+  @override State<LocalSeriesShowsPage> createState()=>_LocalSeriesShowsPageState();
+}
+class _LocalSeriesShowsPageState extends State<LocalSeriesShowsPage>{
+  late Future<Map<String,List<int>>> pending;
+  Timer? debounce;
+  String query='';
+  @override void initState(){super.initState();pending=loadIndex();}
+  Future<Map<String,List<int>>> loadIndex(){
+    final names=widget.episodes.map((e)=>e.name).toList();
+    return names.length>800?compute(localShowIndex,names):Future.value(localShowIndex(names));
+  }
+  @override void dispose(){debounce?.cancel();super.dispose();}
+  @override Widget build(BuildContext context)=>Scaffold(appBar:widget.embedded?null:AppBar(title:Text(widget.title)),
+    body:NeonBackground(child:Column(children:[
+      Padding(padding:const EdgeInsets.fromLTRB(14,8,14,4),child:TextField(
+        decoration:InputDecoration(prefixIcon:const Icon(Icons.search_rounded),hintText:t(widget.lang,'search'),
+          border:OutlineInputBorder(borderRadius:BorderRadius.circular(16))),
+        onChanged:(text){debounce?.cancel();debounce=Timer(const Duration(milliseconds:130),(){
+          if(mounted)setState(()=>query=text.trim().toLowerCase());
+        });})),
+      Expanded(child:FutureBuilder<Map<String,List<int>>>(future:pending,builder:(context,snap){
+        if(snap.hasError)return Center(child:FilledButton(onPressed:()=>setState(()=>pending=loadIndex()),child:Text(t(widget.lang,'retry'))));
+        if(!snap.hasData)return const Center(child:CircularProgressIndicator());
+        final shows=snap.data!;
+        final keys=shows.keys.where((key)=>query.isEmpty||key.contains(query)).toList();
+        if(keys.isEmpty)return Center(child:Text(t(widget.lang,'noContent')));
+        return GridView.builder(cacheExtent:160,padding:const EdgeInsets.all(14),itemCount:keys.length,
+          gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:185,mainAxisExtent:240,
+            crossAxisSpacing:12,mainAxisSpacing:12),
+          itemBuilder:(context,i){
+            final indices=shows[keys[i]]!;
+            final first=widget.episodes[indices.first],title=seriesTitle(first.name);
+            final candidates=<String>{};
+            for(final index in indices.take(12)){
+              final e=widget.episodes[index];
+              candidates.addAll([e.logo,...e.logoAlternatives].where(possiblePosterUrl));
+              if(candidates.length>=6)break;
+            }
+            final images=candidates.take(6).toList();
+            return PosterCard(key:ValueKey(keys[i]),title:title,image:images.isEmpty?'':images.first,
+              alternatives:images.skip(1).toList(),loadCandidates:first.loadLogo,rating:'',
+              icon:Icons.video_library_rounded,onTap:()=>Navigator.push(context,MaterialPageRoute(
+                builder:(_)=>LiveCategoryPage(lang:widget.lang,title:title,account:null,categoryId:null,
+                  localChannels:indices.map((index)=>widget.episodes[index]).toList()))));
+          });
+      })),
+    ])));
+}
+
 class LocalMediaPage extends StatefulWidget {
   final String lang;
   final MediaKind kind;
@@ -1958,9 +2053,10 @@ class _LocalMediaPageState extends State<LocalMediaPage> {
   Future<List<Channel>> load() async {
     final source = await SourceStore.get('m3u_url');
     if (source.isEmpty) return [];
+    final uri=webUri(source);
     return (await PlaylistCache.get(source))
         .where((e) => e.kind == widget.kind)
-        .map((e) => Channel.fromPlaylist(e,webUri(source))).toList();
+        .map((e) => Channel.fromPlaylist(e,uri)).toList();
   }
   @override
   void initState() { super.initState(); future = load(); }
@@ -1978,15 +2074,17 @@ class _LocalMediaPageState extends State<LocalMediaPage> {
       if (channels.isEmpty) return Center(child: Text(t(widget.lang, 'noContent')));
       final groups = channels.map((e) => e.group).toSet().toList()..sort();
       if (directMediaCatalogue(groups.map((g)=>CategoryItem(g,g)).toList())) {
+        if(widget.kind==MediaKind.series)return LocalSeriesShowsPage(lang:widget.lang,title:t(widget.lang,'series'),episodes:channels,embedded:true);
         return LiveCategoryPage(lang:widget.lang,title:t(widget.lang,widget.kind == MediaKind.movie ? 'movies' : 'series'),
           account:null,categoryId:null,localChannels:channels,embedded:true);
       }
       return CategoryGrid(lang: widget.lang, title: t(widget.lang, 'categories'),
         categories: groups.map((e) => CategoryItem(e, e)).toList(),
         onTap: (c) => Navigator.push(context, MaterialPageRoute(
-          builder: (_) => LiveCategoryPage(lang: widget.lang, title: c.name,
-            account: null, categoryId: null,
-            localChannels: channels.where((e) => e.group == c.id).toList()))));
+          builder: (_) => widget.kind==MediaKind.series?
+            LocalSeriesShowsPage(lang:widget.lang,title:c.name,episodes:channels.where((e)=>e.group==c.id).toList()):
+            LiveCategoryPage(lang: widget.lang, title: c.name,account: null, categoryId: null,
+              localChannels: channels.where((e) => e.group == c.id).toList()))));
     },
   );
 }
@@ -3768,26 +3866,13 @@ class _SettingsPageState extends State<SettingsPage> {
               leading: const Icon(Icons.workspace_premium),
               title: const Text('AVOOZA PRO'),
               subtitle: Text(lang == 'ar' ? 'إدارة الاشتراك' : lang == 'fr' ? 'Gérer l’abonnement' : lang == 'nl' ? 'Abonnement beheren' : 'Manage subscription'),
-              onTap: () async {
-                if (kDebugMode && const bool.fromEnvironment('AVOOZA_PREVIEW')) {
-                  await Navigator.push(context, MaterialPageRoute(builder: (_) => PlanPage(lang: lang, demo: true)));
-                  return;
-                }
-                final uri = Uri.parse(defaultTargetPlatform == TargetPlatform.iOS
-                    ? 'https://apps.apple.com/account/subscriptions'
-                    : 'https://play.google.com/store/account/subscriptions');
-                try {
-                  if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) throw StateError('unavailable');
-                } catch (_) {
-                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(lang, 'failed'))));
-                }
-              },
+              onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>ProDetailsPage(lang:lang))),
             ),
             ListTile(
               tileColor: Colors.white.withOpacity(.05),
               leading: const Icon(Icons.info_outline_rounded),
               title: Text(t(lang, 'about')),
-              subtitle: const Text('Version 5.0 • PRO'),
+              subtitle: const Text('Version 5.2 • PRO'),
             ),
           ],
         ),
