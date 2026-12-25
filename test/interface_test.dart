@@ -203,7 +203,7 @@ void main() {
         HomeMovie('Second Film','','https://example.test/2',added:1)],true)),
       seriesCatalogue:Future.value(const HomeCatalogue([
         HomeMovie('Series Title','','https://example.test/3',added:2)],true)),
-    )))));
+    ))));
     await tester.pumpAndSettle();
     expect(find.text('Recently updated series'),findsOneWidget);
     expect(find.text('1 / 2'),findsOneWidget);
