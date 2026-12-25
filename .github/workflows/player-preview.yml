@@ -1,7 +1,7 @@
 name: AVOOZA Player preview
 on:
   push:
-    branches: [avooza-player-5.3-catalogue-pairing]
+    branches: [dev/player-web]
   workflow_dispatch:
 concurrency:
   group: avooza-player-preview-${{ github.ref }}
@@ -72,6 +72,6 @@ jobs:
         run: flutter build apk --profile --dart-define=AVOOZA_PREVIEW=true "--dart-define=AVOOZA_PAIRING_ORIGIN=$AVOOZA_PAIRING_ORIGIN"
       - uses: actions/upload-artifact@v4
         with:
-          name: AVOOZA-PLAYER-5.3-preview
+          name: AVOOZA-PLAYER-5.3-web-preview
           path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-profile.apk
 

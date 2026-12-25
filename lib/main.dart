@@ -1025,7 +1025,10 @@ class _HomeShellState extends State<HomeShell> {
     final prior = <String,String>{};
     try {
       for (final key in SourceStore.keys) { prior[key] = await SourceStore.get(key); }
-      if (selected.type == 'm3u') {
+      if (selected.type == 'remove') {
+        await SourceStore.remove('m3u_url');
+        await SourceStore.clearXtream();
+      } else if (selected.type == 'm3u') {
         await SourceStore.put('m3u_url', selected.url);
         await SourceStore.clearXtream();
       } else {

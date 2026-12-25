@@ -1,3 +1,4 @@
+import 'trial.dart' show TrialApi;
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -27,6 +28,7 @@ class LinkedSource {
   const LinkedSource._(this.type, this.url, this.server, this.username, this.password);
   factory LinkedSource.fromJson(Object? value) {
     if (value is! Map) throw const FormatException('invalid source');
+    if (value['type'] == 'remove') return const LinkedSource._('remove','','','','');
     if (value['type'] == 'm3u' && sourceUri(value['url']) != null) {
       return LinkedSource._('m3u', sourceUri(value['url'])!.toString(), '', '', '');
     }
@@ -90,9 +92,9 @@ class PairingApi {
       }
   }
 
-  Future<LinkSession> start({required String deviceId}) async {
+  Future<LinkSession> start({required String deviceId, String? trialDevice}) async {
     if (!DeviceIdentity.validPublicId(deviceId)) throw const FormatException('invalid device ID');
-    final obj = await _post('/v1/pair/start', data:{'device_id':deviceId});
+    final obj = await _post('/v1/pair/start', data:{'device_id':deviceId,'manage':true,if(trialDevice!=null)'device':trialDevice});
     final code = obj['code'], token = obj['poll_token'], seconds = obj['expires_in'];
     if (code is! String || !RegExp(r'^[0-9]{8}$').hasMatch(code) ||
         token is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(token) ||
@@ -160,7 +162,16 @@ class _PairingPageState extends State<PairingPage> {
     try {
       final identity = await DeviceIdentity.load();
       if (!mounted || generation != attempt) return;
-      final linked = await api.start(deviceId: identity.id);
+      String? trialDevice;
+      final trial = TrialApi(widget.origin);
+      try {
+        if (await trial.hasConsent()) {
+          trialDevice = await const MethodChannel('com.avooza.player/trial').invokeMethod<String>('deviceHash');
+        }
+      } catch (_) { /* Pairing works independently of trial availability. */ }
+      finally { trial.close(); }
+      if (!mounted || generation != attempt) return;
+      final linked = await api.start(deviceId: identity.id, trialDevice: trialDevice);
       if (!mounted || generation != attempt) { await api.cancel(linked); return; }
       setState(() => session = linked);
       timer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
@@ -244,15 +255,15 @@ class _PairingPageState extends State<PairingPage> {
           if (incoming != null) ...[
             const Icon(Icons.playlist_add_check_rounded, color: Color(0xFF22E4D6), size: 50),
             const SizedBox(height: 16),
-            Text(t('Confirm import','تأكيد الاستيراد','Confirmer l’importation','Import bevestigen'),
+            Text(incoming.type=='remove' ? t('Remove saved playlist?', 'حذف القائمة المحفوظة؟','Supprimer la liste enregistrée ?', 'Opgeslagen lijst verwijderen?') : t('Confirm import','تأكيد الاستيراد','Confirmer l’importation','Import bevestigen'),
                 textAlign: TextAlign.center, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
             const SizedBox(height: 10),
-            Text('${incoming.type == 'm3u' ? 'M3U' : 'Xtream Codes'} · ${incoming.host}', textAlign: TextAlign.center),
-            if (widget.replacesSource) Padding(padding: const EdgeInsets.all(12),
+            if (incoming.type!='remove') Text('${incoming.type == 'm3u' ? 'M3U' : 'Xtream Codes'} · ${incoming.host}', textAlign: TextAlign.center),
+            if (widget.replacesSource && incoming.type!='remove') Padding(padding: const EdgeInsets.all(12),
               child: Text(t('This replaces your saved playlist.','سيحل هذا محل قائمتك المحفوظة.',
                   'Cette liste remplacera votre liste enregistrée.','Dit vervangt je opgeslagen afspeellijst.'))),
             FilledButton(onPressed: () => Navigator.pop(context, incoming),
-              child: Text(t('Import playlist','استيراد القائمة','Importer la liste','Lijst importeren'))),
+              child: Text(incoming.type=='remove' ? t('Remove','حذف','Supprimer','Verwijderen') : t('Import playlist','استيراد القائمة','Importer la liste','Lijst importeren'))),
             TextButton(onPressed: () => Navigator.pop(context),
               child: Text(t('Cancel','إلغاء','Annuler','Annuleren'))),
           ] else if (active != null) ...[
