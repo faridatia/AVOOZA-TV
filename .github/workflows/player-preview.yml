@@ -1,8 +1,8 @@
 name: AVOOZA Player preview
 on:
   push:
-    branches: [dev/player-web]
-    paths: ['lib/**', 'test/**', 'android-support/**', 'branding/**', 'pubspec.yaml']
+    branches: [staging/player-73k9]
+    paths: ['lib/**', 'test/**', 'android-support/**', 'branding/**', 'pubspec.yaml', '.github/workflows/player-preview.yml']
   workflow_dispatch:
 concurrency:
   group: avooza-player-web-preview-${{ github.ref }}
@@ -51,13 +51,17 @@ jobs:
           banner.write_bytes(base64.b64decode((Path(os.environ['GITHUB_WORKSPACE']) / 'branding/tv-banner.b64').read_text().strip(), validate=True))
           p = Path('android/app/src/main/AndroidManifest.xml')
           s = p.read_text().replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <application android:usesCleartextTraffic="true" android:allowBackup="false"', 1)
-          s = s.replace('android:label="avooza_tv"', 'android:label="AVOOZA Player"')
+          s = s.replace('android:label="avooza_tv"', 'android:label="AVOOZA Stage"')
           s = s.replace('<application ', '<uses-feature android:name="android.software.leanback" android:required="false"/>\n    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>\n    <application android:banner="@drawable/tv_banner" ', 1)
           s = s.replace('</intent-filter>', '</intent-filter>\n            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>', 1)
           from xml.etree import ElementTree
           ElementTree.fromstring(s)
           p.write_text(s)
           p = Path('android/app/build.gradle.kts')
+          original = p.read_text()
+          staged = original.replace('applicationId = "com.avooza.avooza_tv"', 'applicationId = "com.avooza.avooza_tv.stage73k9"')
+          assert staged != original
+          p.write_text(staged)
           with p.open('a') as gradle:
               print('dependencies { implementation("com.google.android.play:integrity:1.5.0") }', file=gradle)
           p.write_text(p.read_text().replace('minSdk = flutter.minSdkVersion', 'minSdk = 24'))
@@ -71,11 +75,11 @@ jobs:
       - name: Build optimized internal preview APK
         working-directory: ${{ runner.temp }}/player
         env:
-          AVOOZA_PLAY_PROJECT: ${{ vars.AVOOZA_PLAY_PROJECT }}
-          AVOOZA_PAIRING_ORIGIN: ${{ vars.AVOOZA_PAIRING_ORIGIN }}
+          AVOOZA_PLAY_PROJECT: ''
+          AVOOZA_PAIRING_ORIGIN: https://avooza-stage-73k9.mellowdepot256.chatgpt.site
         run: flutter build apk --profile "--dart-define=AVOOZA_PLAY_PROJECT=$AVOOZA_PLAY_PROJECT" --dart-define=AVOOZA_PREVIEW=true "--dart-define=AVOOZA_PAIRING_ORIGIN=$AVOOZA_PAIRING_ORIGIN"
       - uses: actions/upload-artifact@v4
         with:
-          name: AVOOZA-PLAYER-5.3.1-web-preview
+          name: AVOOZA-PLAYER-5.3.1-staging
           path: ${{ runner.temp }}/player/build/app/outputs/flutter-apk/app-profile.apk
 
