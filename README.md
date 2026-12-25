@@ -1,3 +1,5 @@
+> **Web development branch** — See [website setup and deployment](pairing-server/README.md) for 5.3.1, Android build changes, deployment prerequisites and disabled payment flows. Earlier release notes below describe their original versions.
+
 # AVOOZA TV Player 4.0 Preview • PRO
 
 هذه ترقية مبنية على main.dart المحفوظ يوم 19/12/2026، وليست APK جاهزة.

@@ -16,9 +16,10 @@ if(fragment.has('code')||fragment.has('device')){
 }
 function tick(){
   if(!step)return;
-  const seconds=Math.max(0,Math.ceil((deadline-Date.now())/1000));
+  const seconds=Math.max(0,Math.ceil((deadline-performance.now())/1000));
   const fmt=new Intl.NumberFormat(lang.value,{minimumIntegerDigits:2});
-  const time=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>fmt.format(n)).join(':');
+  const days=new Intl.NumberFormat(lang.value,{style:'unit',unit:'day',unitDisplay:'long'}).format(Math.floor(seconds/86400));
+  const time=days+' · '+[Math.floor(seconds/3600)%24,Math.floor(seconds/60)%60,seconds%60].map(n=>fmt.format(n)).join(':');
   el('trial').textContent=!record?words[38]:record.status==='not_started'?words[40]:seconds?words[41]+' · '+time:words[39];
 }
 function render(){
@@ -32,9 +33,10 @@ function render(){
   document.title='AVOOZA PLAYER · '+words[7];
   tick();
 }
-lang.value=localStorage.getItem('language')||navigator.language.slice(0,2);
+lang.value=navigator.language.slice(0,2);
+try{lang.value=localStorage.getItem('language')||lang.value}catch{}
 if(!lang.value)lang.value='en';
-lang.onchange=()=>{localStorage.setItem('language',lang.value);render()};
+lang.onchange=()=>{render();try{localStorage.setItem('language',lang.value)}catch{}};
 render();
 setInterval(tick,1000);
 fetch('/support.json').then(r=>r.json()).then(data=>{
@@ -64,12 +66,19 @@ form.onsubmit=async e=>{
   try{
     const r=await fetch('/v1/pair/'+(step?'claim':'check'),{method:'POST',redirect:'error',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(12000)});
+    if(r.status===404 && step===1){
+      form.reset();
+      sources.hidden=sources.disabled=true;
+      el('identity').hidden=false;
+      el('trial').textContent='';
+      step=0;
+    }
     if(!r.ok)throw Error();
     const data=await r.json();
     el('reset').hidden=false;
     if(!step){
       record=data.trial;
-      deadline=Date.now()+(record?.remaining_seconds||0)*1000;
+      deadline=performance.now()+(record?.remaining_seconds||0)*1000;
       el('identity').hidden=true;
       sources.hidden=sources.disabled=false;
       kind.options[2].disabled=!data.manage;

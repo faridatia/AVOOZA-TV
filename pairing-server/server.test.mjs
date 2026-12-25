@@ -48,3 +48,19 @@ test('single-use authenticated pairing, expiry, cancellation and source validati
     assert.equal((await post('/v1/pair/status',{},fourth.poll_token)).value.source.type,'xtream');
   } finally {server.close();await once(server,'close');}
 });
+
+test('device limit, trial isolation and legacy client safety',async()=>{
+  const server=createPairingServer({trialStore:{check:()=>{throw Error('must not read')}},verifyTrialDevice:async()=>false});
+  try{
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const device_id='AA-11-BB-22';
+    const post=(route,data)=>fetch('http://127.0.0.1:'+server.address().port+'/v1/pair/'+route,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id,...data})});
+    const {code}=await (await post('start',{device:'a'.repeat(64)})).json();
+    assert.deepEqual(await (await post('check',{code})).json(),{manage:false,trial:null});
+    assert.equal((await post('claim',{code,source:{type:'remove'}})).status,409);
+    assert.equal((await post('claim',{code,source:{type:'m3u',url:'http://example.test/secret'}})).status,400);
+    for(let i=0;i<6;i++)assert.equal((await post('check',{code})).status,200);
+    assert.equal((await post('check',{code})).status,429);
+  }finally{server.close()}
+});

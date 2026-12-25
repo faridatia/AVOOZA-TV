@@ -51,8 +51,9 @@ footer{justify-content:space-between;font-size:13px}
 .hero{text-align:center;padding:44px 0 24px}
 .hero p,.screen{margin-inline:auto}
 .screen{width:min(100%,560px)}
-nav>a:not(.brand){display:none}
-nav{gap:4px;height:72px}
+nav{gap:0 12px;min-height:90px;flex-wrap:wrap;justify-content:center;height:auto;padding:8px 0}
+nav>a:not(.brand){order:2;font-size:13px;margin:6px auto 0}
+nav:after{content:'';order:1;width:100%}
 .brand{font-size:13px;letter-spacing:.6px;gap:3px}
 .brand img{width:39px}
 .plans{grid-template-columns:1fr}

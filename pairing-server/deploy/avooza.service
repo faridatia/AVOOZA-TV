@@ -1,0 +1,30 @@
+[Unit]
+Description=AVOOZA PLAYER website and pairing service
+After=network-online.target
+
+[Service]
+Type=simple
+User=avooza
+Group=avooza
+WorkingDirectory=/opt/avooza/pairing-server
+ExecStart=/usr/bin/node production.mjs
+EnvironmentFile=/etc/avooza/player.env
+Environment=TRUST_LOCAL_CADDY=1
+StateDirectory=avooza
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

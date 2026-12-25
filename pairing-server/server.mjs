@@ -40,7 +40,7 @@ async function body(req,raw=false) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, publicOrigin = '', maxSessions = 5000, trialStore = null, payments = null, verifyTrialDevice = null} = {}) {
+export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, publicOrigin = '', maxSessions = 5000, trialStore = null, payments = null, authenticateSandbox = null, verifyTrialDevice = null} = {}) {
   // The key and sealed deliveries exist only for this process lifetime.
   const keyMaterial = randomBytes(32);
   function seal(value) {
@@ -95,6 +95,16 @@ export function createPairingServer({clock = Date.now, ttlMs = 5 * 60 * 1000, pu
       }
       if (req.method !== 'POST') return json(res, 404, {error:'not_found'});
       if (req.headers.origin && req.headers.origin !== publicOrigin) return json(res, 403, {error:'origin'});
+      // Isolated sandbox only. Identity comes from a trusted authenticator,
+      // never from the public pairing alias, QR code or request body.
+      if (payments && authenticateSandbox && ['/v1/payments/checkout','/v1/payments/status'].includes(path)) {
+        if(limited(req,'checkout',8)) return json(res,429,{});
+        const account = await authenticateSandbox(req.headers.authorization);
+        if(typeof account!=='string' || !tokenPattern.test(account)) return json(res,401,{});
+        if(path.endsWith('/status')) return json(res,200,{sandbox:true,expires:payments.status(account)});
+        const {plan}=await body(req);
+        return json(res,201,{sandbox:true,url:await payments.checkout(account,plan)});
+      }
       if (payments && path === '/v1/payments/webhook') {
         if(limited(req,'hook',60)) return json(res,429,{});
         const raw = await body(req,true);

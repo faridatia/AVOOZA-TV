@@ -2,6 +2,7 @@ name: AVOOZA Player preview
 on:
   push:
     branches: [dev/player-web]
+    paths: ['lib/**', 'test/**', 'android-support/**', 'branding/**', 'pubspec.yaml']
   workflow_dispatch:
 concurrency:
   group: avooza-player-web-preview-${{ github.ref }}
